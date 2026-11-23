@@ -52,8 +52,12 @@ struct LayerParams {
     Klass klass = Klass::Content;
     int z = 0;
     bool visible = true, exclusive = false, prewarm = false, contend = false;
+    bool preload = false;     /* its target's scene kept fetched, not mapped, while nothing shows it (slots.h) */
     bool guide_hold = true;   /* false: no guide hold for its target while it wants it (slots.h) */
     bool yield = true;        /* false: its target gives way to no stock pop-up while it wants it (slots.h) */
+    /* While it is shown, every other client's video at most this many
+     * updates a second (Compositor::fps_cap); 0: no request. */
+    uint32_t others_fps = 0;
     Rect rect;
     float opacity = 1.0f;
     /* A quad turned (degrees clockwise) and scaled about its pivot: px, py
@@ -363,6 +367,10 @@ public:
     bool set_uniform(const std::string &name, UniformType t, const float *v, uint32_t elements);
     /* u_time from the renderer's clock. */
     void cluster_time();
+    /* How its quad blends and which channels it writes (PROTOCOL.md
+     * "Render state"); applied with the next flush. */
+    const PartLook &look() const { return look_; }
+    void set_look(const PartLook &look);
 
     bool ready(int64_t) const override { return true; }
     bool attach(Graph *g, int64_t now_ms, std::string *err) override;
@@ -390,6 +398,8 @@ private:
     int64_t born_ms_;
     Uniforms uniforms_;
     bool staged_ = false;
+    PartLook look_ = quad_look();
+    bool look_dirty_ = false;   /* the quad does not have look_ yet */
 };
 
 }  // namespace crs

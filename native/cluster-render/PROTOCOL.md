@@ -17,7 +17,11 @@ u32 length (little-endian: the bytes after it) | u8 type | body
 | `F` (0x46) | `u32 ref, u64 frame id, u16 rect count, rect count x {u16 x, y, w, h}, pixels` (little-endian) |
 | `M` (0x4D) | a mesh part's geometry ([below](#mesh-geometry-m)) |
 
-A message is at most 5,529,664 bytes (a whole 1920x720 RGBA image). The C++
+A message is at most 5,529,664 bytes (a whole 1920x720 RGBA image). A
+vertex or fragment shader is at most 65,536 bytes (past it, `a shader is
+at most 65536 bytes`): shaders are compiled in the render loop, and one
+that does not compile is refused with an `error` event before anything
+reaches the display. The C++
 client is `include/cluster_render/client.h`, the Node 8 client
 `js/cluster_render_client.js`; both reconnect by themselves and make their
 assets and layers again, with their pixels, uniforms, parts and geometry,
@@ -35,17 +39,17 @@ lacks.
 |---|---|
 | `hello` | `app` (a name for the logs), `proto` 1 |
 | `layer` | `ref`, `target`, `kind` (`video`, `image`, `effect`, `mesh`), the layer fields, and the kind's fields |
-| `asset` | `ref`, `target`, `format` (`rgba8` default, `r8`, `etc2rgba`, `etc2rgb`: below), `w`, `h` (1-2048, within one frame message), `sampling` (`nearest` default, `bilinear`), `wrap` (`clamp` default, `repeat`) |
+| `asset` | `ref`, `target`, `format` (`rgba8` default, `r8`, `etc2rgba`, `etc2rgb`: below), `w`, `h` (1-2048, within one frame message), `sampling` (`nearest` default, `bilinear`; with mipmaps `nearest_mips`, `bilinear_mips`, `trilinear`, and `min_linear_mag_nearest`, `min_nearest_mag_linear`: [below](#mipmaps-and-samplers)), `wrap` (`clamp` default, `repeat`, `mirror`), `wrap_u`, `wrap_v` (each axis in place of `wrap`), `anisotropy` (1 default, to 16) |
 | `set` | `ref` and any layer field; for a mesh layer also its camera and projection fields (not `projection` itself) |
 | `uniform` | `ref`, `name`, `v`, optional `type`, `part` ([below](#uniforms)); effect layers and mesh parts |
 | `bind` | `ref` (an effect or mesh layer), `part` (a mesh layer's), `sampler` (the shader's `sampler2D`), `asset` (an asset's ref on the same target); binds again when sent again |
-| `part` | `ref` (a mesh layer), `part` (1 or more), `vs`, `fs`, `depth` (1 default: tested less-or-equal and written; 0), `cull` (`back` default, `front`, `none`), `blend` (`alpha` default, `add`, `none`) |
+| `part` | `ref` (a mesh layer), `part` (1 or more), `vs`, `fs`, `depth` (1 default: tested less-or-equal and written; 0), `cull` (`back` default, `front`, `none`), `blend` (`alpha` default, `add`, `none`), and the rest of its render state ([below](#render-state)) |
 | `transform` | `ref`, `part`, any of `tx`, `ty`, `tz`, `rx`, `ry`, `rz` (degrees, right-handed), `sx`, `sy`, `sz` |
 | `animate` | `ref`, `part`, `anim`, `property`, `name`, `keys`, `loop`, `interp` ([below](#animations)) |
 | `stop` | `ref`, `anim` |
 | `scene` | `ref`, `target`, `file`, `res`, `sha256`, `contend`, `layers`, `layers_order` ([below](#scene-files)); sent again with its ref, another file in place |
 | `edit` | `ref` (a scene), `lines` ([below](#scene-edits)) |
-| `host` | `ref` (a scene with `layers` 1), `target`, `x`, `y`, `w`, `h`, `src_x`, `src_y`, `src_w`, `src_h`, `shown` ([below](#hosting-another-target)) |
+| `host` | `ref` (a scene with `layers` 1), `target`, `x`, `y`, `w`, `h`, `src_x`, `src_y`, `src_w`, `src_h`, `shown`; optional `edge_top`, `edge_bottom`, `edge_fade`, `edge_dim`, `edge_blur` ([below](#hosting-another-target)) |
 | `drop` | `ref`: a layer, a scene, or an asset no layer samples (else refused: `asset in use`) |
 | `repeat` | `ref` (a video layer): a frame whose atlas is the layer's last frame's, byte for byte, in place of that frame; to a service whose hello has `repeat` 1 |
 | `status` | — (answered by a `status` event) |
@@ -92,12 +96,14 @@ Layer fields (all optional):
 | `class` | `content` | `ambient`, `content`, `overlay` or `alert`: the stack's order, bottom to top |
 | `z` | 0 | order within the class (-1000 to 1000); the newer layer is on top on a tie |
 | `x`, `y`, `w`, `h` | the whole target | where the layer is drawn, in the target's pixels from its top-left |
-| `visible` | 1 | 0 hides it; a target no visible layer wants is released after its linger |
+| `visible` | 1 | 0 hides it; a target no visible layer wants is released after its linger (with a `preload` layer: taken off screen and kept loaded) |
 | `exclusive` | 0 | 1 hides every layer below it while it is drawn, once its first write has gone |
 | `prewarm` | 0 | 1 asks for the slot before the layer's first content |
+| `preload` | 0 | 1, visible or not: while any layer on the target has it, the display keeps the target's scene loaded without showing it (`loading`, then `loaded`), so a layer that wants the target later is shown with no load (README.md "Arbitration"). No effect where the display cannot keep a scene loaded unshown (iDrive 8): there the target never reports `loading` or `loaded` |
 | `contend` | 0 | 1 retries the slot after the stock HMI takes it (2, 5, 10, 20, then every 30 s), and on a target that takes over from the stock HMI (`map`), takes it from the stock content; 0 waits until it is free |
 | `guide_hold` | 1 | on a target guide holds follow (`map`, iDrive 7): 0 keeps them released while this layer wants the target, so the stock HMI's turn box shows (README.md "Arbitration") |
 | `yield` | 1 | on a target with yield slots (`hud`): 0 keeps the target shown over the stock HMI's pop-ups while this layer wants it (README.md "Arbitration") |
+| `others_fps` | 0 | 15-60: bandwidth for this client ([below](#bandwidth-for-a-layer)); 1-14 count as 15; 0: no request. Send it only to a service whose hello has `others_fps` 1 (an older one ignores it) |
 | `opacity` | 1 | 0-1, for video and image layers; drawn times the target's fade in and out |
 | `rotate` | 0 | video, image and effect layers: degrees clockwise about the pivot |
 | `sx`, `sy` | 1 | video, image and effect layers: scale about the pivot |
@@ -113,6 +119,7 @@ Kind fields:
 | | `dirty_threshold` | 8 | tiles differing by at most this many levels are not written (0-64) |
 | | `settle_ms` | 1000 | such a tile is written after this long anyway (0: never) |
 | | `pan_blocks` | 1 | fast motion as packed 4x4 blocks |
+| | `always_packed` | 0 | optional; 1: every write as packed 4x4 blocks, never the exact atlas. Each update is planned as an exact one (`dirty_threshold`, `settle_ms`, the tiles), and only the blocks in its tiles that changed are written, in place; the whole packed buffer goes only with the layer's first write in a scene or after a failed one, and a still picture writes nothing. Needs `pan_blocks` 1 and `vh` a multiple of 4, else it is off. A target's shared video has it only when all of its videos do. Send it only to a service whose hello has `always_packed` 1 (a service without it ignores it and writes the layer exact); a layer without it is written exact |
 | | `stall_ms` | 6000 | no frame for this long: the layer is stalled (not drawn) |
 | image | `iw`, `ih` | the rect | the image size, up to 1920x720 |
 | | `fps` | 30 | writes a second at most |
@@ -121,6 +128,7 @@ Kind fields:
 | | `vs` | the service's | a vertex shader with `attribute vec2 a_position` and `uniform mat4 u_mvp` |
 | | `time_fps` | 0 | `u_time` (seconds since the layer was made) updated this often |
 | | `time` | 0 | 1: `u_time` from the renderer's own clock, seconds from 0 to 3600 and again, nothing sent per frame (declare it `highp`); excludes `time_fps` |
+| | `blend`, `blend_*`, `color_mask` | `alpha`, `rgba` | how its quad blends and which channels it writes ([below](#render-state)); a `set` changes them |
 | mesh | `projection` | `perspective` | or `ortho`; set when the layer is made |
 | | `fov` | 30 | perspective: the vertical field of view, degrees (1-179) |
 | | `ortho_h` | 2 | ortho: the height seen, in scene units |
@@ -143,7 +151,8 @@ Frames (`F`):
   one rect after another; with none, the whole image.
 - **asset**: the same, RGBA or one byte a pixel (`r8`).
 - **asset** `etc2rgba`, `etc2rgb`: no rects, and the whole texture once,
-  `w` and `h` multiples of 4, blocks in rows top to bottom:
+  `w` and `h` multiples of 4, blocks in rows top to bottom (sampled with
+  mipmaps, each mip level after it, [below](#mipmaps-and-samplers)):
   - `etc2rgba`: ETC2 RGBA with EAC alpha (`GL_COMPRESSED_RGBA8_ETC2_EAC`),
     16 bytes a 4x4 block, each the alpha block then the colour block:
     `(w/4) * (h/4) * 16` bytes, a quarter of `rgba8`'s.
@@ -294,6 +303,63 @@ F ref 1, no rects, the sheet's 131,072 bytes
 h). Keep frames on 4-pixel boundaries for the compressed formats, and with
 `bilinear` sampling leave a pixel of gap between them.
 
+### Render state
+
+Send these only to a service whose hello has `render_state` 1 (an older
+one ignores them, and takes only the `blend` values `alpha`, `add` and
+`none` of a part). An effect layer takes the blend fields and
+`color_mask`, when it is made and in a `set` (the fields sent change, the
+others stay); a mesh part takes them all with its `part` message. On a
+video, image or mesh layer's `set` they are ignored.
+
+| Field | Default | |
+|---|---|---|
+| `blend` | `alpha` | a preset: `alpha` (over what is below at source alpha), `add` (added at source alpha), `none` (written over), `premultiplied` (a colour already multiplied by its alpha, over), `max`, `min` (each channel's larger or smaller), `subtract` (taken away at source alpha) |
+| `blend_src`, `blend_dst` | the preset's | the colour's factors: `zero`, `one`, `src_alpha`, `one_minus_src_alpha`, `dst_alpha`, `one_minus_dst_alpha` |
+| `blend_src_alpha`, `blend_dst_alpha` | the preset's | alpha's factors, the same names |
+| `blend_op`, `blend_op_alpha` | the preset's | `add`, `subtract` (source minus destination), `reverse_subtract`, `min`, `max` |
+| `color_mask` | `rgba` | the channels written: some of `r`, `g`, `b`, `a`, each once, or `none` |
+| `depth_func` | `less_equal` | parts: `less`, `less_equal`, `equal`, `not_equal`, `greater`, `greater_equal`, `always`, `never`; with `depth` 1 |
+| `depth_write` | 1 | parts: 0 tests depth without writing it; with `depth` 1 |
+
+A `blend_*` field changes the preset it is sent with (or the look the layer
+has) into a custom one; with `blend` `none` it is refused. The factors are
+the ones RAMSES 19 has: no colour or constant factors, on iDrive 7 and
+iDrive 8 alike. A quad tests no depth and culls nothing; an effect layer's
+`depth` and `cull` fields are ignored. Every value is checked before the
+renderer sees it: a name outside these is refused with an `error` event
+and nothing is made.
+
+What a layer draws stays in its rect's place in the stack: a blend that
+reads or clears the destination changes only the pixels its own quad or
+part covers, as an opaque layer there would. A part's depth test sees only
+its own layer's depth: each mesh layer's pass clears depth first.
+
+### Mipmaps and samplers
+
+Send these only to a service whose hello has `samplers` 1 (an older one
+refuses the new `sampling` and `wrap` values and ignores the rest).
+
+An asset sampled with `nearest_mips`, `bilinear_mips` (bilinear within the
+nearest level) or `trilinear` (between the two nearest) has mip levels: an
+`rgba8` or `r8` asset every level down to 1x1, which the service makes
+from its pixels (each pixel the mean of the four above it; RGBA weighted by
+alpha, so transparent pixels lend no colour) and writes with them: whole
+with the asset, and again in the rectangles a change touches, each level's
+under it, within the upload budget. A compressed asset's levels come from
+the client, after its picture in its one frame, down to the last level
+whose sides are both multiples of 4 (a 64x32 `etc2rgba` asset: 64x32,
+32x16, 16x8 and 8x4, 2,720 bytes in all; RAMSES 27 warns that a smaller
+ETC2 level may fail to upload). Its frame is that chain or is refused
+(`a whole asset is N bytes`). The levels count in the pixel memory (an
+`rgba8` asset's about a third more).
+
+`min_linear_mag_nearest` and `min_nearest_mag_linear` sample linear when
+the asset is drawn smaller and nearest when larger, or the other way round,
+from its picture alone. `mirror` repeats the asset mirrored. `anisotropy`
+2-16 samples a surface seen at a slant sharper, as far as the display's GPU
+goes (iDrive 7 and iDrive 8 not checked on a car).
+
 ### Scene files
 
 On a target with `<target>_scene_files` 1 (cluster-render.conf; 0, off, on
@@ -428,16 +494,55 @@ messages and send them again after a reconnect, except one the service
 refused or one whose scene was sent again since, and send none for a scene
 without `layers` or for the scene's own target.
 
+A host may also ask for an edge on the hosted picture, for a rect shorter
+than the shape the scene shows it in: the service draws the rows 2 px in
+from the top and from the bottom of each video another client draws inside
+the rect (the hosted producer's) on past it, `edge_top` px above and
+`edge_bottom` px below (held within the scene's target), blurred along the
+row by a Gaussian of sigma `edge_blur` px (0 to 32; 0: not blurred), and
+darkened with the distance d from the rect to max(1/4, 1 - d / `edge_dim`)
+(0: not darkened); the picture's own rows fade into the edge over
+`edge_fade` px inside the rect. All five default to 0; with `edge_top` and
+`edge_bottom` 0 there is none. The edge is drawn by the service over the
+video, in its fade, and only while the host is shown; the producer sends
+nothing more for it, and the `host` event does not carry it. Unturned
+videos only, and not for videos the target draws through one composite.
+Send them only to a service whose hello has `host_edge` 1 (an older one
+ignores them, and draws no edge).
+
+### Bandwidth for a layer
+
+While a layer with `others_fps` is `shown`, every video layer of the other
+clients is written at most `others_fps` times a second (its own `fps` when
+that is lower), so this client's layers get the upload budget they leave.
+A target's videos composed into one go at the highest rate their clients
+are held to, or at their own when one of them is not held. Of several such
+layers the lowest `others_fps` holds; a client's own videos are never held
+by its own layers. 15 is the least: half the 30 a second a map is made at,
+below which a panning map visibly stutters.
+
+The hold ends as soon as the service sees the layer is not shown (within
+its next loop, at most 250 ms): hidden, waiting
+(its target taken or not shown yet), dropped, `set` with `others_fps` 0,
+or its client gone, whatever way the connection ends. Nothing is kept: a
+service restarted holds nothing until a layer asks again, and the held
+videos' own `fps` is never changed. Each held client gets an `fps_cap`
+event when its hold starts, changes or ends, so a producer can make
+pictures no faster than they are written; a client never held gets none.
+The same on iDrive 7 and iDrive 8: the budget and the videos' clocks are
+the service's on both.
+
 ## Service to client
 
 Every JSON message has `ev`.
 
 | ev | Fields | When |
 |---|---|---|
-| `hello` | `proto`, `backend` (`id7`, or `id8` on iDrive 8), `targets` (`map:1088x480,panel:1920x720,hud:800x480`; on iDrive 8 `map:874x749,hud:353x203,guide:702x213,widget:2240x896,popup:2240x896`, then any a drop-in adds, README.md "iDrive 8"), `repeat` (1: takes `repeat`) | after the client's hello |
+| `hello` | `proto`, `backend` (`id7`, or `id8` on iDrive 8), `targets` (`map:1088x480,panel:1920x720,hud:800x480`; on iDrive 8 `map:874x749,hud:353x203,guide:702x213,widget:2240x896,popup:2240x896`, then any a drop-in adds, README.md "iDrive 8"), `repeat` (1: takes `repeat`), `always_packed` (1: takes a video layer's `always_packed`; absent from older services), `host_edge` (1: takes a `host`'s `edge_*`; absent from older services), `preload` (1: knows a layer's `preload`; absent from older services), `others_fps` (1: knows a layer's `others_fps`; absent from older services), `render_state` (1: takes the [render state](#render-state) fields), `samplers` (1: takes the [mipmaps and samplers](#mipmaps-and-samplers) fields) | after the client's hello |
 | `layer` | `ref`, `state`, `reason` | the layer's state changed |
 | `target` | `target`, `state`, `holder`, `reason`, `retry_in_ms`, `rendering`, `guide_disabled`, `disabled` | a target's state changed |
 | `budget` | `cap_kb_per_s`, `max_kb_per_s`, `floor_kb_per_s`, `reason` | the upload cap changed |
+| `fps_cap` | `fps` (0: not held any more), `app` (the client whose layer holds it; empty with 0) | another client's `others_fps` holds this client's video layers to `fps` updates a second, at another rate, or no longer ([above](#bandwidth-for-a-layer)) |
 | `error` | `op`, `ref`, `reason`; `line` for an edit line; `target` for a `host` | a message was refused, or an edit line changed nothing |
 | `status` | `text` | after a status request; among its lines, one for each slot the KOMBI's latest reports name: `slot 0x203 status 2: 0x1000400 class 0 map 1, ...` (each row's content, class and map status) |
 | `host` | `target`, `into` (the hosting scene's target; empty: `target` is not hosted any more), `shown`, `x`, `y`, `w`, `h`, `src_x`, `src_y`, `src_w`, `src_h` | after the client's hello for each hosted target, and to every client when a host comes, changes or ends ([above](#hosting-another-target)) |
@@ -455,12 +560,16 @@ frames stopped); `hidden`; `error` (the renderer refused it). Target states:
 iDrive 8: offered, until the cluster shows it), `shown`, `lingering`,
 `waiting` (with `holder` `stock` or `foreign` when
 someone else holds the slot, and `retry_in_ms` when on a timer),
-`unavailable`. `rendering`, for a shown or lingering target: `verified`
+`unavailable`, `loading` and `loaded` (a `preload` layer's target: its
+scene being loaded, and loaded, by the display, not shown; the slot shows
+other content). `rendering`, for a shown or lingering target: `verified`
 (the display's renderer is subscribed to its scene), `checking` (not
 subscribed yet; after 1.5 s shown the service asks for the slot again),
 `unobservable` (the service cannot see subscriptions); `none` otherwise.
 `guide_disabled` and `disabled` are always 0; no target or guide hold is
-ever turned off for good.
+ever turned off for good. A client treats a target or layer state it does not
+know as not shown: states are added as the service learns new ones, and
+`loading` and `loaded` occur only on a target some client preloads.
 
 On a head unit that refuses the service (README.md "Supported head
 units") no `hello` comes: a `status` request gets `text` `not supported on
