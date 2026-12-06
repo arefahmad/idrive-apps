@@ -19,28 +19,23 @@
 require('./head_unit_env.js');   /* a HIGH head unit for every patcher and patchd this runs */
 
 var fs = require('fs');
-var os = require('os');
 var net = require('net');
 var path = require('path');
+var tmp = require('./tmp.js');
 var cp = require('child_process');
 
 var PATCHD = path.join(__dirname, '..', 'patchd.js');
-var fails = 0, children = [], dirs = [];
+var fails = 0;
 function ok(name, cond, detail) {
     process.stdout.write((cond ? 'ok   ' : 'FAIL ') + name + (detail !== undefined && !cond ? '  — ' + detail : '') + '\n');
     if (!cond) fails++;
 }
-process.on('exit', function () {
-    children.forEach(function (c) { try { c.kill('SIGKILL'); } catch (e) {} });
-    dirs.forEach(function (d) { try { cp.execFileSync('rm', ['-rf', d]); } catch (e) {} });
-});
 
 /* A unit with a pending change (CarPlay's, or the marker `marker` names);
  * nsm_control answers as `mode` says; systemctl gives carplay's main PID
  * (4242 while <d>/proc/4242 is there). */
 function unit(waitMs, marker) {
-    var d = fs.mkdtempSync(path.join(os.tmpdir(), 'woc-rb-'));
-    dirs.push(d);
+    var d = tmp.dir();
     ['shm', 'var', 'bin', 'units', 'proc'].forEach(function (x) { fs.mkdirSync(path.join(d, x)); });
     var t = { d: d, calls: path.join(d, 'calls'), mode: path.join(d, 'mode'), sock: path.join(d, 'shm', 'patch.sock') };
     fs.writeFileSync(t.calls, '');
@@ -62,7 +57,7 @@ function unit(waitMs, marker) {
     t.env = Object.assign({}, process.env, {
         PATH: path.join(d, 'bin') + path.delimiter + process.env.PATH,
         WOC_PATCH_SOCK: t.sock, WOC_CARPLAY: path.join(d, 'carplay'), WOC_AAPD: path.join(d, 'none'),
-        WOC_AAPD_CONF: path.join(d, 'none'), WOC_CODING: path.join(d, 'none'), WOC_PROC_MOUNTS: path.join(d, 'mounts'),
+        WOC_AAPD_CONF: path.join(d, 'none'), WOC_KOMBI: path.join(d, 'none'), WOC_PROC_MOUNTS: path.join(d, 'mounts'),
         WOC_MOUNT: '/usr/bin/true', WOC_UNIT_DIRS: path.join(d, 'units'), WOC_CAPTURE_SOCK: path.join(d, 'none.sock'),
         WOC_DLT_RECEIVE: path.join(d, 'none'), WOC_DLT_RETRY_MS: '600000', WOC_REMOUNT_LOCK: path.join(d, 'shm', 'remount.lock'),
         WOC_STATE_DIR: path.join(d, 'var'), WOC_REBOOT_CMD: nsm + ' --requestRestart 7 --normal',
@@ -74,13 +69,14 @@ function unit(waitMs, marker) {
 
 function daemon(t) {
     var c = cp.spawn(process.execPath, [PATCHD], { env: t.env, stdio: ['ignore', 'pipe', 'pipe'] });
-    children.push(c);
     var log = '';
     c.stdout.on('data', function (b) { log += b; });
     c.stderr.on('data', function (b) { log += b; });
     return new Promise(function (resolve, reject) {
+        /* The log line, not the socket's file: the file is there from bind(),
+         * a moment before listen(), and a connect in between is refused. */
         (function wait(n) {
-            if (!fs.existsSync(t.sock)) {
+            if (log.indexOf('patchd listening on') < 0) {
                 if (n > 200) { reject(new Error('patchd did not listen: ' + log)); return; }
                 setTimeout(function () { wait(n + 1); }, 50);
                 return;

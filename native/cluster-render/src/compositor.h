@@ -159,16 +159,22 @@
  * content's due edits in the same flush. Without that graph (the backend
  * draws none) they wait as without layers. A content may host other targets
  * (Host): the service only keeps that and tells every client (server.h);
- * the hosted target's producers act on it. */
+ * the hosted target's producers act on it. A client may also host from its
+ * layers on a target, with no scene (host_layers): the producer's marked
+ * video there is then stacked by that client's lowest drawn layer. */
 #ifndef CRS_COMPOSITOR_H
 #define CRS_COMPOSITOR_H
 
+#include <algorithm>
+#include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "asset.h"
+#include "canvas.h"
 #include "governor.h"
 #include "graph.h"
 #include "layer.h"
@@ -178,6 +184,7 @@
 #include "scene_file.h"
 #include "slots.h"
 #include "stack.h"
+#include "text_layer.h"
 #include "video_composite.h"
 #include "video_layer.h"
 
@@ -207,11 +214,12 @@ struct CompositorLimits {
 
 /* A scene content's layers drawn over its file (PROTOCOL.md "Layers over a
  * scene file"): their passes from render order `order` up, or past the
- * file's own without it. */
+ * file's own without it; with over_set, the overlay and alert layers' from
+ * `over` up (Graph::band). */
 struct SceneLayers {
     bool on = false;
-    bool order_set = false;
-    int32_t order = 0;
+    bool order_set = false, over_set = false;
+    int32_t order = 0, over = 0;
 };
 
 /* A scene content showing another target's content (PROTOCOL.md "host"): at
@@ -221,6 +229,10 @@ struct SceneLayers {
 struct Host {
     Rect rect, src;
     bool shown = true;
+    /* A host from layers with shown 0: hosted and hidden while into is on
+     * screen, rather than shown on its own target (PROTOCOL.md "Hosting
+     * from layers", hide). */
+    bool hide = false;
     VideoEdge edge;
 };
 
@@ -229,9 +241,30 @@ public:
     /* A client's vertex or fragment shader, in bytes: compiled in the
      * render loop, so kept small. */
     static const size_t kMaxShader = 65536;
+    /* Shader pacing (README.md "Shader pacing"): the iDrive 7 display
+     * compiles each client shader it has not had since its display service
+     * came up in its render loop, which its watchdog resets after 1.2 s.
+     * Up to burst new shaders reach it at once, then one every ms
+     * milliseconds across targets; a layer bringing one past that waits its
+     * turn, a layer whose shaders it has goes at once. ms 0: no pacing. */
+    void set_shader_pace_ms(int ms, int burst)
+    {
+        shader_pace_ms_ = ms;
+        shader_burst_ = std::max(1, burst);
+        fx_tokens_ = fx_cap_ = shader_burst_;
+    }
+    /* A layer that waited for its shaders' turn is attached now (the loss
+     * guard counts it as the owner's change on target). */
+    std::function<void(uint64_t owner, int target, int64_t now_ms)> on_admitted;
+    bool paces_shaders() const { return shader_pace_ms_ > 0; }
+    /* The display service went away: the display compiles every shader
+     * again. */
+    void forget_shaders();
+    static const char *const kShaderWaitReason;
 
-    /* The byte budget all layers share starts at budget.max_bps (0: none)
-     * and follows the governor (governor.h). */
+    /* The byte budget all layers share starts at the governor's cap
+     * (budget.start_bps, else budget.max_bps; 0: none) and follows it
+     * (governor.h). */
     Compositor(Gpu *gpu, SlotManager *slots, const GovernorConfig &budget, int upload_burst_ms,
                const CompositorLimits &limits = CompositorLimits());
     ~Compositor() override;
@@ -248,26 +281,126 @@ public:
                         const std::string &fs, uint32_t time_fps, int64_t now_ms, std::string *err);
     uint32_t add_mesh(uint64_t owner, int target, const LayerParams &lp, const MeshParams &mp, int64_t now_ms,
                       std::string *err);
-    /* A mesh layer's part, its effect compiled here; false with *err. */
+    /* A mesh layer's part, its effect compiled here, following parent (0:
+     * the view); with no vs and fs a pivot (MeshLayer::add_part()). False
+     * with *err, nothing made. */
     bool add_part(uint64_t owner, uint32_t layer, uint32_t part, const std::string &vs, const std::string &fs,
-                  const PartLook &look, std::string *err);
+                  const PartLook &look, uint32_t parent, std::string *err);
+    /* Animation keys go to the renderer as scene data, out of a share of
+     * the upload cap of their own: 1/kKeyShare of it, the rest pacing the
+     * writes (pacer()) while an animation waits for its keys on a target
+     * that flushes; with none waiting the writes have the whole cap. The
+     * keys' share is split evenly into a bucket per target, refilled every
+     * tick whatever the order targets flush in, but only for the time the
+     * writes ran at the cap less the share, and holding at most kKeyHeldMs
+     * of its rate; the pacer is brought up to the time at its old rate
+     * before it takes a new one. A target's flush makes its due animations
+     * while its bucket is above 0 (Graph::key_allowance()), so the bucket
+     * goes below 0 by less than one animation: at most kMaxKeyBytes. Keys
+     * never touch the writes' pacer, nor writes a bucket: neither starves
+     * the other, nor one target's keys another's. So over any span, writes
+     * and keys together take at most the cap for the span, plus the
+     * pacer's burst and one write past it, plus for each target kKeyHeldMs
+     * of its share and kMaxKeyBytes. */
+    static const uint64_t kKeyShare = 8;
+    static const int64_t kKeyHeldMs = 100;
+    /* One animation's keys at most: 1,024 keys of a time and four values. */
+    static const int64_t kMaxKeyBytes = 1024 * (4 + 4 * 4);
+    /* Target ti's key bucket (for tests). */
+    int64_t key_bucket(int ti) const { return targets_[ti].key_tokens; }
+    /* The writes' rate: the cap less the keys' share. */
+    static uint64_t writes_rate(uint64_t cap) { return cap - cap / kKeyShare; }
     /* A part's geometry, within the service's memory; false with *err. */
     bool geometry(uint64_t owner, uint32_t layer, uint32_t part, MeshData &&data, int64_t now_ms,
                   std::string *err);
 
+    /* A font (text_layer.h) over the client's r8 asset, its table in the
+     * service's memory, at most kClientFonts a client; dropped as an asset
+     * (remove_asset()), refused while a text layer draws from it, as its
+     * asset is while it is there. 0 with *err when refused. */
+    uint32_t add_font(uint64_t owner, uint32_t asset, Font &&f, std::string *err);
+    static const uint32_t kClientFonts = 8;
+    /* A text layer drawing a line from the client's font, whose atlas is on
+     * target; capacity glyphs (1 to TextLayer::kMaxGlyphs), their buffers in
+     * the service's memory. 0 with *err when refused. */
+    uint32_t add_text(uint64_t owner, int target, const LayerParams &lp, uint32_t font, uint32_t capacity,
+                      int64_t now_ms, std::string *err);
+    /* Text layers can be made: the renderer compiled their shaders, at the
+     * first call. */
+    bool texts();
+
     /* A new asset, owned by a client; 0 with *err when refused. */
     uint32_t add_asset(uint64_t owner, int target, const AssetParams &ap, std::string *err);
+    /* A canvas (canvas.h) of the client's on target, at most
+     * kClientCanvases a client and kCanvases in all, its memory in the
+     * service's pixel memory, a client's canvases at most half of it; its
+     * layers are effect and mesh layers made
+     * with LayerParams::canvas. Bound, dropped and listed as an asset
+     * (bind(), remove_asset()); dropped only with no layer in it or
+     * sampling it. 0 with *err when refused. */
+    uint32_t add_canvas(uint64_t owner, int target, const CanvasSpec &spec, std::string *err);
+    const Canvas *canvas(uint32_t id) const;
+    std::vector<const Canvas *> canvases() const;
+    static const uint32_t kClientCanvases = 4, kCanvases = 8;
+    /* A shared value: its width and value, its handle in its target's
+     * scene (0: none), and its animations, made again in each new scene. */
+    struct ValueEntry {
+        uint64_t owner = 0;
+        int target = 0;
+        uint32_t width = 1;
+        float v[4] = {0, 0, 0, 0};
+        int handle = 0;
+        struct Played {
+            Animation a;
+            int handle = 0;
+        };
+        std::map<uint32_t, Played> anims;
+    };
+    /* A shared value (PROTOCOL.md "Shared values") of the client's on
+     * target: width floats (1-4), at most kClientValues a client and
+     * kValues in all, dropped as an asset (remove_asset(): its links go).
+     * 0 with *err when refused. */
+    uint32_t add_value(uint64_t owner, int target, uint32_t width, const float *v, std::string *err);
+    static const uint32_t kClientValues = 32, kValues = 128, kMaxLinks = 32;
+    /* The client's value id; null when none. */
+    const ValueEntry *value(uint64_t owner, uint32_t id) const;
+    bool set_value(uint64_t owner, uint32_t id, const float *v, std::string *err);
+    /* Animation anim of the value (its width 1, 3 or 4), replacing one of
+     * that number; one animation for every uniform linked to it. */
+    bool animate_value(uint64_t owner, uint32_t id, uint32_t anim, const Animation &a, std::string *err);
+    bool stop_value(uint64_t owner, uint32_t id, uint32_t anim);
+    /* The layer's uniform (of part, for a mesh layer) follows the client's
+     * value on its target, of the uniform's type; value 0: it does not, and
+     * takes its own value again. False with *err. */
+    bool link(uint64_t owner, uint32_t layer, uint32_t part, const std::string &name, uint32_t value,
+              std::string *err);
+    /* Whether it follows one. */
+    bool linked(uint64_t owner, uint32_t layer, uint32_t part, const std::string &name) const;
     /* The asset if it exists and belongs to owner. */
     Asset *asset(uint64_t owner, uint32_t id);
     /* False with *err while a layer samples it. */
     bool remove_asset(uint64_t owner, uint32_t id, std::string *err);
     /* The layer's sampler (of part, for a mesh layer) samples the asset,
-     * which must be on its target; replaces what it sampled. */
+     * which must be on its target; replaces what it sampled. A layer in a
+     * canvas samples only canvases made before its own, which are drawn
+     * before it. */
     bool bind(uint64_t owner, uint32_t layer, uint32_t part, const std::string &sampler, uint32_t asset,
               std::string *err);
     /* After a change of a layer's scene objects outside stage(), so the next
      * flush carries it. */
     void touch(Layer *l);
+
+    /* Owner's cut-out id on the target (graph.h Graph::cutout): none of the
+     * service's layers on it draw inside r, nor inside any other cut-out
+     * there, so the display's own content shows through (a pop-up). Kept
+     * across the target's scenes; owner's go with owner (remove_owner).
+     * Null or empty r: that cut-out goes. False with *err, nothing changed,
+     * when the display can't cut layers or refused, or the target has
+     * kMaxCutouts already. */
+    bool cutout(uint64_t owner, int target, uint32_t id, const Rect *r, std::string *err);
+    static const size_t kMaxCutouts = 8;
+    /* Whether this display can cut layers (Gpu::cutouts). */
+    bool cutouts() { return gpu_->cutouts(); }
 
     /* A scene content, owned by a client (above); 0 with *err when the
      * target has one already. */
@@ -296,12 +429,58 @@ public:
     /* The content's host of target hosted ends (a host refused before
      * host(): the same rule). */
     void unhost(uint64_t owner, uint32_t id, int hosted);
+    /* A client's host without a scene (PROTOCOL.md "Hosting from layers"):
+     * owner's layers on target into host target hosted (not into), rect
+     * inside into and src inside hosted's; replaces what owner hosted of
+     * hosted, also from another into. False with *err, which also ends
+     * owner's host of hosted, whatever its into. It ends with
+     * unhost_layers() or owner (remove_owner).
+     *
+     * Each arrange() decides, from the layers' states then, which host from
+     * layers is live (hosts(), the stack, the edge). One is eligible while
+     * it is shown (or hidden with hide: then one of owner's layers drawn
+     * and seen anywhere on into does instead of one over the rect, and a
+     * shown host on any into wins over it), into is on screen, its layers are not waiting for a
+     * scene file there, and owner has a layer drawn and seen over the rect
+     * at or above its own topmost exclusive layer (the lowest such is its
+     * anchor). Of a target's eligible hosts on one into the one whose
+     * client draws highest over its rect is live (on several intos: on the
+     * into holding the target, the last live host's, while it has one,
+     * also after that host ended; else the one sent first), and none while
+     * a scene hosts the target
+     * (scene hosts are as without hosts from layers). The live host's
+     * producer's videos (other clients' on into marked with hosted's name,
+     * LayerParams::hosted) are stacked just under the anchor, or just over
+     * it when it is exclusive, and over any seen layer an eligible host it
+     * won over drew over the rect, so neither hides them. */
+    bool host_layers(uint64_t owner, int into, int hosted, const Host &h, std::string *err);
+    void unhost_layers(uint64_t owner, int hosted);
+    /* A host from layers' rect and part are at least this big: smaller,
+     * the producer draws nothing (waze-on-cluster's map_feed.cpp). */
+    static const uint32_t kHostMinW = 64, kHostMinH = 32;
+    struct LayerHost {
+        uint64_t owner = 0;
+        int into = 0;
+        Host host;
+        uint64_t seq = 0;   /* when it was first sent: of intos none of which held the target, the earlier wins */
+        /* As of the last arrange(): */
+        bool eligible = false, live = false;
+        std::string wait;      /* not eligible: why */
+        uint32_t anchor = 0;   /* eligible: owner's layer it is stacked by */
+        size_t top_pos = 0;    /* in into's stack: owner's topmost layer over the rect */
+        bool over = false;     /* the anchor is exclusive: just over it */
+        std::string why;       /* not live: why (by: another client's host holds it) */
+        uint64_t by = 0;
+    };
+    /* By (hosted target, owner). */
+    const std::map<std::pair<int, uint64_t>, LayerHost> &layer_hosts() const { return layer_hosts_; }
     struct Hosted {
         int target = 0, into = 0;   /* the hosted target, and the content's */
         Host host;
     };
     /* What the contents host, only while each is its target's published
-     * scene with its layers graph: a producer moving into it can be drawn. */
+     * scene with its layers graph: a producer moving into it can be drawn;
+     * and the live hosts from layers. */
     std::vector<Hosted> hosts() const;
     /* Changes whenever hosts() may have: unchanged, it says the same. */
     uint64_t host_serial() const { return host_serial_; }
@@ -317,6 +496,10 @@ public:
     void changed(Layer *l);
     void remove(uint64_t owner, uint32_t id);
     void remove_owner(uint64_t owner);
+    /* owner has anything on target: a layer (also one a host of target
+     * placed elsewhere, LayerParams::hosted), a scene, a canvas, an asset, a
+     * value, a cut-out, or a host of it or into it. */
+    bool uses(uint64_t owner, int target) const;
     /* Whether layer l may take params p (before they are set and
      * changed()): a video's display buffers and memory stay within the
      * limits; false with *err. */
@@ -365,6 +548,16 @@ public:
         const Target &t = targets_[target];
         return t.held_back || t.held_n || t.dirty;
     }
+    /* A target needs frame-rate ticks (held uncover or pending flush,
+     * excluding budget holds which wake via wake_in_ms()). */
+    bool needs_tick(int target) const
+    {
+        const Target &t = targets_[target];
+        return t.held_n || t.dirty;
+    }
+    /* Monotonic generation incremented on structural, arrangement, or flush
+     * changes relevant to status reporting. */
+    uint64_t status_generation() const { return status_gen_; }
     /* Since when the target's uncover has waited; -1: none waits. */
     int64_t uncover_waiting_since(int target) const { return targets_[target].uncover_since; }
     /* The byte budget the targets without the HUD's share write from. */
@@ -379,7 +572,19 @@ public:
      * wait for the next. */
     void set_file_tick_ms(int ms) { file_tick_ms_ = ms; }
     /* How long a fade in or out takes; 0: none. */
-    void set_fade_ms(int ms) { fade_ms_ = ms; }
+    void set_fade_ms(int ms)
+    {
+        if (fade_ms_ != ms) {
+            fade_ms_ = ms;
+            mark_arrangement_dirty();
+        }
+    }
+    /* Parts drawn more than once (instances); off refuses a part of
+     * instances above 1 (cluster-render.conf instancing, id8_instancing). */
+    void set_instancing(bool on) { instancing_ = on; }
+    bool instancing() const { return instancing_; }
+    /* Scene files' animation sequences can be played (Gpu::sequences). */
+    bool sequences() { return gpu_->sequences(); }
     static const int64_t kFadeStepMs = 50;
     /* A composite is made again for its videos' rect growing past it, or a
      * joining video's settings, at most this often; it is then made over
@@ -439,11 +644,38 @@ private:
         bool held = false, eval_held = false;
         /* Its look may differ from flushed: in its target's touched list. */
         bool touched = false;
+        /* Cached arrangement inputs from the last arrange(). */
+        struct ArrSnap {
+            Klass klass = Klass::Content;
+            int z = 0;
+            uint32_t others_fps = 0;
+            bool visible = false, exclusive = false, prewarm = false, preload = false;
+            bool contend = false, guide_hold = true, yield = true;
+            bool ready = false, shown = false, refused = false;
+            bool have = true, clean = true, aref = false;
+        } arr_snap;
         std::map<std::pair<uint32_t, std::string>, uint32_t> binds;   /* (part, sampler) -> asset */
+        std::map<std::pair<uint32_t, std::string>, uint32_t> links;   /* (part, uniform) -> value */
+        uint32_t font = 0;     /* a text layer's font */
+        /* A shader of it the display has not had since its display service
+         * came up waits its turn (shader pacing): not attached yet. */
+        bool fx_wait = false;
+    };
+    struct FontEntry {
+        uint64_t owner = 0;
+        uint32_t asset = 0;
+        std::shared_ptr<const Font> font;
     };
     struct AssetEntry {
         std::unique_ptr<Asset> asset;
         uint64_t owner = 0;
+    };
+    /* A canvas and the layers drawn in it, ordered among themselves by
+     * class, z and age; drawn while visible and ready. */
+    struct CanvasEntry {
+        std::unique_ptr<Canvas> canvas;
+        uint64_t owner = 0;
+        std::map<uint32_t, Entry> layers;
     };
     struct SceneEntry {
         uint64_t owner = 0;
@@ -458,13 +690,18 @@ private:
         std::map<int, Host> hosts;   /* by hosted target */
     };
     struct Target {
+        bool flushing = false;   /* slots_->flushing() at the last render() */
+        int64_t key_tokens = 0;  /* its key bucket's bytes (refill_keys()) */
         std::unique_ptr<Graph> graph;
+        /* The cut-outs (cutout()), by owner and id. */
+        std::map<std::pair<uint64_t, uint32_t>, Rect> cuts;
         /* Or the scene of a scene content's file: which content's, its
          * serial, and its files' bytes. */
         std::unique_ptr<FileScene> file;
         uint32_t file_of = 0, file_serial = 0;
         uint64_t file_bytes = 0;
         int64_t file_flush_ms = -1;   /* its edits' last flush */
+        bool over = false;            /* its graph has the file's over band (SceneLayers over) */
         Arrangement arr;
         bool dirty = false;    /* changed outside a layer's stage(): flush */
         bool held_back = false;   /* the last render held a layer's write for the budget */
@@ -522,9 +759,17 @@ private:
         uint32_t held_n = 0;
         /* Layers whose look changed since its last flush that went. */
         std::vector<uint32_t> touched;
+        /* Cached slot snapshot from the last arrange(). */
+        TargetState last_slot_state = TargetState::Idle;
+        Rendering last_rendering = Rendering();
+        bool last_kept = false;
         /* The occlusion walk's layers above the lowest video, by draw
          * order: kept to save allocating it each tick. */
         std::vector<std::pair<int32_t, uint32_t>> walk;
+        /* New shaders sent into its scene while the display fetches it
+         * (shader pacing): the display gets them as one whole when it
+         * subscribes; until then they count against the burst. */
+        std::set<size_t> fx_pending;
     };
     struct VideoSpec {
         uint32_t id = 0;
@@ -613,8 +858,9 @@ private:
      * flushes it. */
     void render_file(int ti, Target &t, int64_t now_ms);
     /* The content's due edits staged into the target's file scene, at most
-     * once a tick unless the target is dirty; whether any were. */
-    bool stage_edits(Target &t, int64_t now_ms);
+     * once a tick unless the target is dirty, and the sequences it plays
+     * moved on while the upload budget is not overdrawn; whether any were. */
+    bool stage_edits(int ti, Target &t, int64_t now_ms);
     /* The target's layers wait for its scene content: it has one, and its
      * layers are not drawn over the file. */
     bool layers_wait(int target) const;
@@ -671,7 +917,19 @@ private:
      * flush that goes. */
     void mark(Entry &e, uint32_t id, Target &t);
     void apply_binds(Entry &e);
+    /* A client's effect, compiled, and its uniforms' kinds as the library
+     * compiled it noted (inputs_); dropped with them. */
+    int compile(const std::string &vs, const std::string &fs, std::string *err);
+    void drop_effect(int fx);
     void drop_effects(Entry &e);
+public:
+    /* Effects whose uniforms are noted (for tests). */
+    size_t compiled_effects() const { return inputs_.size(); }
+private:
+    /* By effect: its uniforms' kinds as the library compiled it (Gpu::inputs()). */
+    std::map<int, std::map<std::string, EffectInput>> inputs_;
+    /* Every canvas a layer of which follows the value drawn again. */
+    void touch_linked(uint32_t value);
     /* Every asset the layer samples has pixels; and its buffer holds them. */
     bool assets_have(const Entry &e) const;
     bool assets_clean(const Entry &e) const;
@@ -687,6 +945,7 @@ private:
     int64_t slow_flush_us_ = 150000;
     int64_t file_tick_ms_ = 0;
     int fade_ms_ = 0;
+    bool instancing_ = true;
     /* Bytes written this second, flushed or not: the link counts as
      * carrying load (for the governor's evidence and healthy time) from
      * kLoadBytes a second. */
@@ -696,24 +955,124 @@ private:
     int64_t second_ms_ = 0;
     int64_t (*clock_us_)() = nullptr;
     int atlas_fx_ = 0, block_fx_ = 0, image_fx_ = 0;
+    int text_fx_ = 0;   /* the text layers' (text_layer.h); 0: none */
+    bool text_tried_ = false;
+    int sdf_fx_ = 0;    /* distance fonts' in GLSL ES 3.00, compiled at the first; 0: none */
+    bool sdf_tried_ = false;
+    bool sdf_effect();
+    std::map<uint32_t, FontEntry> fonts_;
     int edge_fx_[2] = {0, 0};   /* kEdgeAtlasFragmentShader, kEdgeBlockFragmentShader; 0: no edges */
     bool edge_tried_ = false;
     bool edge_effects();
     /* The edge of the host whose rect holds e's video on target ti, or none. */
     VideoEdge edge_for(int ti, const Entry &e) const;
+    int cut_fx_ = 0;   /* the cut-outs' quads (cutout()), compiled at the first */
+    /* The target's cut-outs to its scene; false where it refused them. */
+    bool apply_cuts(Target &t);
     int atlas_view_fx_ = 0, block_view_fx_ = 0;   /* the composite's, made with the first one */
     std::string plan_error_;   /* why the last reconcile changed nothing; logged once */
     std::map<uint32_t, Entry> layers_;
     std::vector<int> render_order_, render_later_;   /* kept to save allocating them each tick */
     std::map<uint32_t, AssetEntry> assets_;
+    std::map<uint32_t, CanvasEntry> canvases_;
+    int64_t keys_refilled_ms_ = -1;   /* the key buckets' last refill */
+    bool keys_waiting_ = false;       /* an animation waits for its keys: the writes at writes_rate() */
+    /* The writes' pacer at the whole cap, or less the keys' share while an
+     * animation waits for its keys; settled at its old rate up to now_ms
+     * first. */
+    void pace_writes(int64_t now_ms);
+    /* Every target's key bucket brought up to now_ms, for the time since
+     * the last refill that the writes ran at writes_rate(). */
+    void refill_keys(int64_t now_ms);
+    std::map<uint32_t, ValueEntry> values_;
+    /* The value made in the target's scene, set, its animations started. */
+    void make_value(Target &t, ValueEntry &ve);
+    /* A layer's entry, in the stack or a canvas (*in, null for the stack);
+     * null when none. */
+    Entry *find(uint32_t id, CanvasEntry **in = nullptr);
+    const Entry *find(uint32_t id, const CanvasEntry **in = nullptr) const;
+    /* The client's canvas on target for a layer made in it; null with *err. */
+    CanvasEntry *canvas_for(uint64_t owner, int target, uint32_t canvas, std::string *err);
+    void attach_in(Entry &e, CanvasEntry &c);
+    /* Each attached canvas's layers on the target drawn and ordered. */
+    void arrange_canvases(int ti);
+    /* What a bind of id draws from: an asset's buffer or a canvas's. */
+    int bound_buffer(uint32_t id) const;
+    /* A layer, on screen or in a canvas, samples id. */
+    bool sampled(uint32_t id) const;
+    /* Every layer sampling id bound again (its buffer is new). */
+    void rebind(uint32_t id);
+    /* Each canvas drawn every frame on the target drawn only while a layer
+     * visible on screen samples it, directly or through other canvases. */
+    void enable_canvases(int ti, Target &t);
+    std::string refused_reason(uint32_t id) const;
     std::map<uint32_t, SceneEntry> scenes_;
+    std::map<std::pair<int, uint64_t>, LayerHost> layer_hosts_;   /* by (hosted target, owner) */
+    uint64_t layer_host_seq_ = 0;
+    std::map<int, int> held_into_;   /* by hosted target: the into that holds it */
+    /* The scene content id's layers are drawable: its file published with
+     * the layers' graph (what it hosts can be drawn). */
+    bool drawable(uint32_t id, const SceneEntry &s) const;
+    /* Each target's stack items as arrange() made them (kept to save
+     * allocating them each tick). */
+    std::vector<std::vector<StackItem>> items_;
+    /* arrange(): which host from layers is live, and its producer's videos
+     * restacked by its anchor; host_serial_ follows. In steps: */
+    void arrange_layer_hosts();
+    /* Layer p of a is drawn, seen and over r. */
+    bool seen_over(const Arrangement &a, size_t p, const Rect &r) const;
+    void host_eligibility(LayerHost &lh) const;
+    std::map<int, const LayerHost *> host_winners(const std::vector<bool> &by_scene) const;
+    void host_decided(int target, LayerHost &lh, const LayerHost *winner, bool by_scene);
+    void host_restack(int target, const LayerHost &lh);
+    /* The live, shown host from layers into target ti that e's video is the
+     * hosted producer's (marked, another client's); null: none. */
+    const LayerHost *layer_host_of(int ti, const Entry &e) const;
+    void mark_arrangement_dirty()
+    {
+        arrangement_dirty_ = true;
+        status_gen_++;
+    }
+    bool arrangement_needed(int64_t now_ms) const;
+    const crk::UploadPacer &pacer_for(int target) const;
     std::vector<Target> targets_;
     uint32_t next_id_ = 1;
     uint64_t seq_ = 0;
     uint64_t host_serial_ = 0;
+    std::map<std::pair<std::string, Evidence>, cld::LogEvery> share_logged_;   /* evidence() for a share, by target and kind */
+    uint64_t status_gen_ = 1;
+    bool arrangement_dirty_ = true;
+    /* Shader pacing (set_shader_pace_ms): by effect, its shaders' hash. */
+    int shader_pace_ms_ = 0, shader_burst_ = 1;
+    std::map<int, size_t> fx_hash_;
+    std::set<size_t> fx_sent_;   /* the shaders the display has had */
+    double fx_tokens_ = 1;       /* new shaders that may go now */
+    double fx_cap_ = 1;          /* what fx_tokens_ refills up to: the burst less what targets being fetched hold */
+    int64_t fx_refill_ms_ = -1;
+    bool fx_waiting_ = false;
+    std::vector<size_t> shader_hashes(const Entry &e) const;
+    /* A new shader may go into target's scene: the display is fetching it
+     * or has it. */
+    bool shaders_turn(int target) const { return slots_->fetching(target) || slots_->fetched(target); }
+    /* e's new shaders may go now, taking their turn; false: it waits. */
+    bool shaders_go(const Entry &e);
+    void refill_shaders();
+    /* Each target's pending shaders: the display's once it has the scene;
+     * forgotten with the scene; when a fetch ends without the display
+     * having it, the layers that brought them wait their turn again. */
+    void settle_shaders();
+    void admit_shaders();
+    /* e (in canvas in, or none) leaves the scene to wait for its shaders'
+     * turn. */
+    void withdraw(Entry &e, CanvasEntry *in);
     int64_t now_ms_ = 0;
     std::vector<FpsRequest> fps_requests_;
     bool capped_ = false;   /* a video's clock may be held: cap_videos() has work */
+    std::vector<Layer *> staged_scratch_;
+    std::vector<Asset *> staged_assets_scratch_;
+    std::vector<Canvas *> staged_canvases_scratch_;
+    std::vector<uint32_t> held_scratch_;
+    std::set<uint32_t> canvas_changed_scratch_;
 };
 
 }  // namespace crs

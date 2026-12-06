@@ -5,25 +5,28 @@
 #   make test                 host build + NAL, RTP, the SPS fields, the decoder
 #                             against a fake MSDK, receive queue and catch-up, stream health,
 #                             keyframe wait, the turn-box setting, the map's saved settings,
-#                             the opt-in settings, the map feed
+#                             the opt-in settings, aapd's input relay payloads, the map feed
 #                             against the shared renderer, the kit's tests, patcher,
 #                             the aapd locator on every build in AAPD_BIN and
 #                             AAPD_BINS, patchd patch/install activation/DLT/restart/driver profiles, the CarPlay
 #                             Wi-Fi band, capture, boot-recovery, journal keeper, logs
-#                             page, the logs archive and its firewall rule, unit tests, and
-#                             every release's patcher and boot recovery against this one's patch
+#                             page, the logs archive and its firewall rule, unit tests,
+#                             every release's patcher and boot recovery against this one's patch,
+#                             and the daemons' own tests and lints (cargo test, clippy)
 #   make test-x86             the C++ host tests built and run with the unit's toolchain
 #                             in Docker (x86-64: the SSE2 paths against their scalar twins)
 #   make test-firmware ROOTFS=<dir>
 #                             DLT capture against the firmware's own dlt-daemon,
 #                             libdlt, dlt-receive, dlt-control and /etc/dlt.conf,
 #                             in Docker
-#   make target               head-unit binary build/target/waze-on-cluster,
+#   make target               head-unit binaries build/target/waze-on-cluster,
+#                             woc-aa-relays, and the daemons woc-recovery and
+#                             woc-journal (Rust, static: daemon/),
 #                             built in Docker (Ubuntu 18.04 amd64: gcc 7.5,
 #                             glibc 2.27, the unit's libstdc++ ABI), linked
 #                             against stubs of the unit's libmfxhw64, libva,
-#                             libva-drm and the IAS AVB bridge, every import
-#                             checked
+#                             libva-drm, the IAS AVB bridge and libvsomeip3,
+#                             every import checked
 #
 # The map is drawn by the shared cluster renderer (CR, ../cluster-render),
 # whose client and kit are compiled in, and whose tree holds the log, the
@@ -40,7 +43,7 @@ KIT      = $(CR)/kit
 # the unit's toolchain ABI: the shared renderer's build image, by the same tag
 IMAGE   := cluster-render-build:$(shell cksum < $(CR)/docker/Dockerfile | cut -d' ' -f1)
 DOCKER_IMAGE = docker image inspect $(IMAGE) >/dev/null 2>&1 || \
-	docker build -q --platform linux/amd64 -t $(IMAGE) $(CR)/docker
+	docker build --progress=plain --platform linux/amd64 -t $(IMAGE) $(CR)/docker
 CXXFLAGS = -std=c++14 -O2 -g -Wall -Wextra -Werror
 CPPFLAGS = -I. -Isrc -I$(KIT) -I$(CR)/include -Iabi/include -I$(CR)/src
 
@@ -59,7 +62,7 @@ WOC_SRC = src/main.cpp src/refused.cpp src/video_producer.cpp src/freeze_watch.c
 CR_SRC  = $(CR)/client/client.cpp $(CR)/client/protocol.cpp
 SRC     = $(WOC_SRC) $(CR_SRC) $(CR)/src/config.cpp $(CR)/src/log.cpp $(CR)/src/head_unit.cpp
 
-.PHONY: all test test-bin test-cpp test-node test-x86 test-x86-in-docker test-firmware target target-in-docker test-preload test-preload-in-docker clean
+.PHONY: all test test-bin test-cpp test-node test-x86 test-x86-in-docker test-firmware target target-in-docker daemons-target test-daemon test-preload test-preload-in-docker clean
 
 CPP_TESTS = $(BUILD)/host/nal_reader_test $(BUILD)/host/rtp_h264_test $(BUILD)/host/udp_probe_test \
 		$(BUILD)/host/map_feed_test $(BUILD)/host/keyframe_wait_test $(BUILD)/host/freeze_watch_test \
@@ -67,7 +70,7 @@ CPP_TESTS = $(BUILD)/host/nal_reader_test $(BUILD)/host/rtp_h264_test $(BUILD)/h
 		$(BUILD)/host/stream_health_test $(BUILD)/host/source_crop_test \
 		$(BUILD)/host/map_rect_test $(BUILD)/host/guide_setting_test $(BUILD)/host/decoder_test \
 		$(BUILD)/host/map_state_test $(BUILD)/host/opt_in_test $(BUILD)/host/atlas_scale_test $(BUILD)/host/sps_info_test \
-		$(BUILD)/host/picture_pace_test
+		$(BUILD)/host/picture_pace_test $(BUILD)/host/aa_relays_test
 # The control socket (accept4) and the producer (pipe2) are Linux's: built and run on Linux only
 # (make test-x86).
 LINUX_TESTS = $(if $(filter Linux,$(shell uname -s)),$(BUILD)/host/refused_test $(BUILD)/host/video_producer_test)
@@ -76,67 +79,69 @@ CPP_TESTS += $(LINUX_TESTS)
 all: test
 
 # ---- host tests (no unit libraries) ---------------------------------------
-# The test binaries build in parallel; the tests run one at a time.
+# The test binaries build in parallel, then the tests run at once, each its own
+# target (--output-sync keeps a test's lines together); rollback_test.js, the
+# longest, in parts (its --part I/N), one per entry of ROLLBACK_PART_IDS.
+ROLLBACK_PART_IDS = 0 1 2 3 4 5 6 7 8 9 10 11
+RUN_JOBS ?= $(JOBS)
+
 test:
 	$(MAKE) -j$(JOBS) test-bin
-	$(MAKE) -j1 test-cpp test-node
+	$(MAKE) -j$(RUN_JOBS) --output-sync=target $(CPP_RUNS) $(NODE_RUNS) test-daemon
 
 test-bin: $(CPP_TESTS)
 	$(MAKE) -C $(CR) test-kit-bin BUILD=$(abspath $(BUILD))/kit
 
 # The patchers, patchd and boot recovery under the umask an installer may
 # set (077): every file they replace keeps the mode its service needs.
-test-node:
-	umask 077 && $(NODE) patch/test/locate_test.js
-	umask 077 && $(NODE) patch/test/permissions_test.js
-	umask 077 && $(NODE) patch/test/file_mode_test.js
-	umask 077 && $(NODE) patch/test/mutation_test.js
-	umask 077 && $(NODE) patch/test/undo_test.js
-	umask 077 && $(NODE) patch/test/rollback_test.js
-	umask 077 && $(NODE) patch/test/rollback_conf_test.js
-	umask 077 && $(NODE) patch/test/patch_test.js
-	umask 077 && $(NODE) patch/test/patchd_patch_test.js
-	umask 077 && $(NODE) patch/test/patchd_activate_test.js
-	umask 077 && $(NODE) patch/test/patchd_hud_test.js
-	umask 077 && $(NODE) patch/test/patchd_profile_test.js
-	umask 077 && $(NODE) patch/test/patchd_dlt_test.js
-	umask 077 && $(NODE) patch/test/patchd_reboot_test.js
-	umask 077 && $(NODE) patch/test/patchd_wifi_test.js
-	umask 077 && $(NODE) patch/test/wifi_band_test.js
-	umask 077 && $(NODE) patch/test/dlt_capture_test.js
-	umask 077 && $(NODE) patch/test/recovery_test.js
-	umask 077 && $(NODE) patch/test/recovery_lock_test.js
-	umask 077 && $(NODE) patch/test/inmem_test.js
-	umask 077 && $(NODE) patch/test/journal_keep_test.js
-	umask 077 && $(NODE) patch/test/logs_test.js
-	umask 077 && $(NODE) patch/test/collect_logs_test.js
-	umask 077 && $(NODE) patch/test/logs_fw_test.js
-	umask 077 && $(NODE) patch/test/units_test.js
-	umask 077 && $(NODE) patch/test/x86_flow_test.js
-	umask 077 && $(NODE) patch/test/aapd_locate_test.js
-	umask 077 && $(NODE) patch/test/aapd_test.js
-	umask 077 && $(NODE) patch/test/head_unit_test.js
+NODE_TESTS = locate permissions file_mode mutation undo rollback_conf patch patchd_patch patchd_activate \
+	patchd_hud patchd_profile patchd_profile_write patchd_dlt patchd_reboot patchd_wifi wifi_band dlt_capture capture_host recovery recovery_watcher recovery_boot \
+	recovery_lock recmgr_list inmem journal_keep journal_keep_native logs collect_logs logs_fw units x86_flow aapd_locate aapd head_unit coding
+NODE_RUNS = $(addprefix node-,$(NODE_TESTS)) $(addprefix node-rollback.,$(ROLLBACK_PART_IDS))
+
+test-node: $(DAEMONS_HOST)
+	$(MAKE) -j$(RUN_JOBS) --output-sync=target $(NODE_RUNS)
+
+# The daemons (daemon/, Rust): the tests that run the watcher or the journal
+# keeper run them, built for this host with the toolchain
+# daemon/rust-toolchain.toml pins (WOC_WATCHER, WOC_JOURNAL_KEEPER).
+CARGO        ?= cargo
+DAEMON_SRC    = daemon/Cargo.toml daemon/Cargo.lock daemon/rust-toolchain.toml $(wildcard daemon/src/*.rs daemon/src/bin/*.rs)
+DAEMONS_HOST  = $(BUILD)/cargo/host.stamp
+DAEMON_BIN    = $(abspath $(BUILD))/cargo/host/release
+
+$(DAEMONS_HOST): $(DAEMON_SRC)
+	cd daemon && CARGO_TARGET_DIR=$(abspath $(BUILD))/cargo/host $(CARGO) build --release --locked
+	touch $@
+
+# The daemons' unit tests, and clippy with every warning an error.
+test-daemon: $(DAEMONS_HOST)
+	cd daemon && CARGO_TARGET_DIR=$(abspath $(BUILD))/cargo/host $(CARGO) test --release --locked
+	cd daemon && CARGO_TARGET_DIR=$(abspath $(BUILD))/cargo/host $(CARGO) clippy --release --locked --all-targets -- -D warnings
+
+WATCHER_ENV = WOC_WATCHER=$(DAEMON_BIN)/woc-recovery WOC_JOURNAL_KEEPER=$(DAEMON_BIN)/woc-journal
+
+node-rollback.%: $(DAEMONS_HOST)
+	umask 077 && $(WATCHER_ENV) $(NODE) patch/test/rollback_test.js --part $*/$(words $(ROLLBACK_PART_IDS))
+
+node-%: $(DAEMONS_HOST)
+	umask 077 && $(WATCHER_ENV) $(NODE) patch/test/$*_test.js
+
+CPP_RUNS = $(patsubst $(BUILD)/host/%_test,run-%,$(filter-out $(LINUX_TESTS),$(CPP_TESTS))) run-linux run-kit
 
 test-cpp: $(CPP_TESTS)
-	$(BUILD)/host/nal_reader_test
+	$(MAKE) -j$(RUN_JOBS) --output-sync=target $(CPP_RUNS)
+
+run-rtp_h264: $(BUILD)/host/rtp_h264_test
 	$(BUILD)/host/rtp_h264_test test/data/stream15_start.rtp
-	$(BUILD)/host/udp_probe_test
-	$(BUILD)/host/map_feed_test
-	$(BUILD)/host/keyframe_wait_test
-	$(BUILD)/host/freeze_watch_test
-	$(BUILD)/host/picture_pace_test
-	$(BUILD)/host/alt_screen_test
-	$(BUILD)/host/packet_queue_test
-	$(BUILD)/host/stream_health_test
-	$(BUILD)/host/source_crop_test
-	$(BUILD)/host/map_rect_test
-	$(BUILD)/host/guide_setting_test
-	$(BUILD)/host/decoder_test
-	$(BUILD)/host/map_state_test
-	$(BUILD)/host/opt_in_test
-	$(BUILD)/host/atlas_scale_test
-	$(BUILD)/host/sps_info_test
+
+run-%: $(BUILD)/host/%_test
+	$(BUILD)/host/$*_test
+
+run-linux: $(LINUX_TESTS)
 	$(if $(LINUX_TESTS),$(foreach t,$(LINUX_TESTS),$(t) &&) true,@echo 'refused_test, video_producer_test: Linux only (make test-x86)')
+
+run-kit:
 	$(MAKE) -C $(CR) test-kit BUILD=$(abspath $(BUILD))/kit
 
 test-x86:
@@ -144,9 +149,13 @@ test-x86:
 	docker run --rm --platform linux/amd64 --user "$$(id -u):$$(id -g)" -v "$(CURDIR):/w" -v "$(abspath $(CR)):/cr" -w /w $(IMAGE) \
 		make -s BUILD=$(BUILD)/x86 CR=/cr CXX=g++ JOBS=$(JOBS) test-x86-in-docker
 
+UNIT_CV_PRELOAD = /usr/local/lib/libunit_cv_monotonic.so
+
 test-x86-in-docker:
+	@grep -rnE '(->|\.)(wait_for|wait_until)[[:space:]]*\(' src; [ $$? -eq 1 ] || { \
+		echo "FAIL: std::condition_variable timed waits hang on iDrive 7 (CLOCK_MONOTONIC libstdc++)" >&2; exit 1; }
 	$(MAKE) -j$(JOBS) test-bin
-	$(MAKE) -j1 test-cpp
+	LD_PRELOAD=$(UNIT_CV_PRELOAD) $(MAKE) test-cpp
 
 test-firmware:
 	@test -n "$(ROOTFS)" || { echo "set ROOTFS (a copy of the unit's root file system)"; exit 2; }
@@ -192,7 +201,7 @@ $(BUILD)/host/udp_probe_test: test/udp_probe_test.cpp src/framing_probe.cpp src/
 # backends, over its socket, with the freeze watch driving it: every service
 # source but the units' backends, the starter and its main.
 CR_CORE = $(filter-out $(addprefix $(CR)/src/,main.cpp settings.cpp graph_ramses19.cpp dcsm2_link.cpp config.cpp log.cpp \
-                         unit_idrive7.cpp unit_idrive8.cpp graph_ramses27.cpp launch.cpp generation.cpp refused.cpp head_unit.cpp), \
+                         unit_idrive7.cpp ramses_dlt.cpp unit_idrive8.cpp graph_ramses27.cpp launch.cpp generation.cpp refused.cpp head_unit.cpp), \
           $(wildcard $(CR)/src/*.cpp)) $(wildcard $(KIT)/*.cpp)
 # Each of its sources compiles once, with its header dependencies.
 MF       = $(BUILD)/host/map_feed
@@ -263,21 +272,38 @@ $(BUILD)/host/opt_in_test: test/opt_in_test.cpp src/opt_in.cpp src/opt_in.h $(CR
 	$(CXX) $(CXXFLAGS) -Isrc -I$(CR)/src -o $@ test/opt_in_test.cpp src/opt_in.cpp $(CR)/src/config.cpp $(CR)/src/log.cpp -lpthread
 
 # ---- target binary (in Docker) --------------------------------------------
-target:
+target: daemons-target
 	$(DOCKER_IMAGE)
 	docker run --rm --platform linux/amd64 --user "$$(id -u):$$(id -g)" -v "$(CURDIR):/w" -v "$(abspath $(CR)):/cr" -w /w $(IMAGE) \
 		make -s -j$(JOBS) BUILD=$(BUILD) CR=/cr target-in-docker
 
-target-in-docker: $(T)/waze-on-cluster $(T)/libwocpatch.so
+target-in-docker: $(T)/waze-on-cluster $(T)/woc-aa-relays $(T)/libwocpatch.so
+
+# The daemons for the head unit: static (musl), in the image
+# daemon/docker/Dockerfile pins, the crates Cargo.lock names; each checked
+# to load nothing from the unit (no interpreter, no shared library).
+RUST_IMAGE := woc-daemon-build:$(shell cksum < daemon/docker/Dockerfile | cut -d' ' -f1)
+daemons-target:
+	docker image inspect $(RUST_IMAGE) >/dev/null 2>&1 || docker build --progress=plain --platform linux/amd64 -t $(RUST_IMAGE) daemon/docker
+	docker run --rm --platform linux/amd64 --user "$$(id -u):$$(id -g)" -v "$(CURDIR):/w" -w /w/daemon -e CARGO_HOME=/w/$(BUILD)/cargo/home \
+		-e CARGO_TARGET_DIR=/w/$(BUILD)/cargo/target $(RUST_IMAGE) sh -c 'set -e; \
+		cargo build --release --locked --target x86_64-unknown-linux-musl; \
+		for b in woc-recovery woc-journal; do f=/w/$(BUILD)/cargo/target/x86_64-unknown-linux-musl/release/$$b; \
+			if readelf -lW $$f | grep -q INTERP || readelf -dW $$f | grep -q NEEDED; then echo "$$b: not static" >&2; exit 1; fi; \
+			mkdir -p /w/$(T); cp $$f /w/$(T)/$$b; echo "$(T)/$$b: static"; done'
 
 # The in-memory carplay patch (preload/wocpatch.c, PATCH.md "In memory"):
-# C, no C++ runtime, exports nothing, libc only.
-PRELOAD_FLAGS = -std=gnu99 -O2 -g -Wall -Wextra -Werror -fPIC -fvisibility=hidden -D_FORTIFY_SOURCE=2
-PRELOAD_LINK = -shared -Wl,-z,now -Wl,-z,relro -Wl,--no-undefined
+# C, no C++ runtime, libc and libdl only; exports only the open functions its
+# redirects take.
+PRELOAD_FLAGS = -std=gnu99 -Os -msse4.2 -mpopcnt -mtune=intel -Wall -Wextra -Werror -fPIC -fvisibility=hidden -D_FORTIFY_SOURCE=2 -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables
+PRELOAD_LINK = -shared -Wl,-z,now -Wl,-z,relro -Wl,--no-undefined -Wl,--gc-sections
+# dlsym (the redirects' next open functions) is in libdl on glibc 2.27
+PRELOAD_LIBS = -ldl
 
 $(T)/libwocpatch.so: preload/wocpatch.c
 	@mkdir -p $(@D)
-	gcc $(PRELOAD_FLAGS) $(PRELOAD_LINK) -o $@ $<
+	gcc $(PRELOAD_FLAGS) -g0 $(PRELOAD_LINK) -o $@ $< $(PRELOAD_LIBS)
+	strip --strip-unneeded $@
 
 # The library against a test program, in the unit's toolchain image.
 test-preload:
@@ -288,16 +314,17 @@ test-preload:
 test-preload-in-docker: $(BUILD)/preload/libwocpatch.so $(BUILD)/preload/libwocpatch-crash.so
 	gcc -std=gnu99 -O2 -fPIE -pie -Wl,--build-id -o $(BUILD)/preload/target preload/test/target.c
 	gcc -std=gnu99 -O2 -fPIC -shared -o $(BUILD)/preload/libthread.so preload/test/thread.c -lpthread
+	g++ -O2 -fPIE -pie -Wl,--build-id -o $(BUILD)/preload/ifstream preload/test/ifstream.cpp
 	sh preload/test/preload_test.sh $(abspath $(BUILD)/preload/libwocpatch.so) $(abspath $(BUILD)/preload/target) $(abspath $(BUILD)/preload/work)
 
 # A test build that aborts once it has applied: an armed start that crashes.
 $(BUILD)/preload/libwocpatch-crash.so: preload/wocpatch.c
 	@mkdir -p $(@D)
-	gcc $(PRELOAD_FLAGS) -DWOC_TEST_CRASH $(PRELOAD_LINK) -o $@ $<
+	gcc $(PRELOAD_FLAGS) -DWOC_TEST_CRASH $(PRELOAD_LINK) -o $@ $< $(PRELOAD_LIBS)
 
 $(BUILD)/preload/libwocpatch.so: preload/wocpatch.c
 	@mkdir -p $(@D)
-	gcc $(PRELOAD_FLAGS) $(PRELOAD_LINK) -o $@ $<
+	gcc $(PRELOAD_FLAGS) $(PRELOAD_LINK) -o $@ $< $(PRELOAD_LIBS)
 
 # Link-only stubs exporting the unit libraries' symbols. Each carries the real
 # SONAME, so the binary records the right DT_NEEDED.
@@ -325,23 +352,48 @@ STUBS = $(T)/stub/libmfxhw64.so $(T)/stub/libva.so.1 $(T)/stub/libva-drm.so.1 \
         $(T)/stub/libias-media_transport-avb_ufipc_bridge.so.1
 
 # Each source compiles once, in parallel, with its header dependencies.
-WOC_FLAGS = $(CXXFLAGS) $(CPPFLAGS) -DWOC_VERSION='"$(VERSION)"' -pthread
+WOC_FLAGS = $(filter-out -g -O2,$(CXXFLAGS)) -g0 -O3 -msse4.2 -mpopcnt -mtune=intel -fvisibility=hidden -ffunction-sections -fdata-sections -flto $(CPPFLAGS) -pthread
+WOC_LINK  = -Wl,--dynamic-linker=/lib/ld-linux-x86-64.so.2 -Wl,--gc-sections -Wl,--as-needed
 
-$(T)/obj/cr/%.o: $(CR)/%.cpp component.json
+$(T)/obj/src/main.o $(T)/obj/src/refused.o: $(T)/obj/%.o: %.cpp component.json
+	@mkdir -p $(@D)
+	g++ $(WOC_FLAGS) -DWOC_VERSION='"$(VERSION)"' -MD -MP -c -o $@ $<
+
+$(T)/obj/cr/%.o: $(CR)/%.cpp
 	@mkdir -p $(@D)
 	g++ $(WOC_FLAGS) -MD -MP -c -o $@ $<
 
-$(T)/obj/%.o: %.cpp component.json
+$(T)/obj/%.o: %.cpp
 	@mkdir -p $(@D)
 	g++ $(WOC_FLAGS) -MD -MP -c -o $@ $<
 
 -include $(wildcard $(T)/obj/*/*.d $(T)/obj/cr/*/*.d)
 
 $(T)/waze-on-cluster: $(call objs,$(SRC),$(T)/obj) $(STUBS)
-	g++ $(WOC_FLAGS) -Wl,--dynamic-linker=/lib/ld-linux-x86-64.so.2 -o $@ $^
+	g++ $(WOC_FLAGS) $(WOC_LINK) -o $@ $^
+	strip $@
 	$(PYTHON) $(CR)/dcsm/tools/abi.py check $@ $(CR)/dcsm/abi/libvsomeip3.so.3.symbols   # loader, glibc/libstdc++ limits
 	$(PYTHON) tools/woc_abi.py check-imports $@ --prefix MFX va ias_ -- \
 		abi/libmfx.symbols abi/libva.symbols abi/libva-drm.symbols abi/libias_avb.symbols
+
+# Frees aapd's input relays at the HMI (src/aa_relays.cpp), against the
+# shared renderer's vsomeip headers and a stub of the unit's libvsomeip3.
+$(T)/stub/libvsomeip3.so.3: $(CR)/dcsm/abi/libvsomeip3.so.3.symbols
+	mkdir -p $(@D)
+	$(PYTHON) $(CR)/dcsm/tools/abi.py stub $< $(@D)/vsomeip_stub.S
+	g++ -shared -nostdlib -Wl,-soname,libvsomeip3.so.3 -o $@ $(@D)/vsomeip_stub.S
+
+RELAYS_FLAGS = $(filter-out -g,$(CXXFLAGS)) -g0 -Os -mtune=intel -fvisibility=hidden -ffunction-sections -fdata-sections \
+	-isystem $(CR)/dcsm/third_party/vsomeip/interface -pthread
+
+$(T)/woc-aa-relays: src/aa_relays.cpp src/aa_relays.h $(T)/stub/libvsomeip3.so.3
+	g++ $(RELAYS_FLAGS) $(WOC_LINK) -o $@ src/aa_relays.cpp $(T)/stub/libvsomeip3.so.3
+	strip $@
+	$(PYTHON) $(CR)/dcsm/tools/abi.py check $@ $(CR)/dcsm/abi/libvsomeip3.so.3.symbols
+
+$(BUILD)/host/aa_relays_test: test/aa_relays_test.cpp src/aa_relays.h
+	mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -Isrc -o $@ test/aa_relays_test.cpp
 
 clean:
 	rm -rf $(BUILD)

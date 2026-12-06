@@ -12,8 +12,8 @@
 var headUnit = require('./head_unit_env.js');
 
 var fs = require('fs');
-var os = require('os');
 var path = require('path');
+var tmp = require('./tmp.js');
 var cp = require('child_process');
 var synthetic = require('./synthetic_carplay.js');
 var gate = require('../head_unit.js');
@@ -40,7 +40,7 @@ cases.forEach(function (c) {
     ok('case: ' + c.name, got === c.refused, got);
 });
 
-var dir = fs.mkdtempSync(path.join(os.tmpdir(), 'woc-hu-patch-'));
+var dir = tmp.dir();
 var tgt = path.join(dir, 'carplay'), stock = synthetic.build({}).buf;
 function fresh() {
     [tgt + '.woc-orig', tgt + '.woc-orig.json'].forEach(function (f) { try { fs.unlinkSync(f); } catch (e) {} });
@@ -67,6 +67,16 @@ try {
         ok(u[0] + ': --unproven does not get past it', r.code !== 0 && r.out === 'error: refusing: ' + u[2] + '\n' && untouched(), r.out);
     });
 
+    /* Head-unit software with vsomeip 2 only (no libvsomeip3.so.3). */
+    headUnit.set(headUnit.HIGH);
+    headUnit.vsomeip3(false);
+    ok('no libvsomeip3: refused, the variant not given', gate.refused() === gate.NO_VSOMEIP3 && gate.variant() === null, gate.refused());
+    fresh();
+    var nv = plan(['--unproven']);
+    ok('no libvsomeip3: carplay plan refuses with the reason line, writes nothing', nv.code !== 0 && nv.out === 'error: refusing: ' + gate.NO_VSOMEIP3 + '\n' && untouched(), nv.out);
+    headUnit.vsomeip3(true);
+    ok('libvsomeip3 there: runs, HIGH', gate.refused() === null && gate.variant() === 'HIGH', gate.refused());
+
     fresh();
     headUnit.set(headUnit.HIGH);
     run(earlier.script(), ['apply', '--panel', 'high', '--target', tgt, '--yes', '--unproven']);
@@ -82,7 +92,7 @@ try {
     [['HIGH', headUnit.HIGH], ['HIGH F', headUnit.HIGHF]].forEach(function (u) {
         headUnit.set(u[1]);
         r = run(AAPD_PATCH, aa);
-        ok(u[0] + ': aapd plan gets past the gate (to the coding check)', r.code !== 0 && /cluster coding cannot be read/.test(r.out), r.out);
+        ok(u[0] + ': aapd plan gets past the gate (to reading aapd)', r.code !== 0 && /^error: cannot read /.test(r.out), r.out);
     });
 } finally {
     cp.execFileSync('rm', ['-rf', dir]);

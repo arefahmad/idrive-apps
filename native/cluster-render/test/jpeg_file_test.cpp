@@ -1,0 +1,58 @@
+/* jpeg_file_test - jpeg_fit: real covers fitted, the folder rule, sizes, timing. Covers from CR_JPEG_TEST_DIR (optional). */
+#include "../src/jpeg_file.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <dirent.h>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int fails = 0, oks = 0;
+#define CHECK(c, m) do { if (c) { oks++; std::printf("ok   %s\n", m); } else { fails++; std::printf("FAIL %s\n", m); } } while (0)
+
+int main()
+{
+    const char *src = std::getenv("CR_JPEG_TEST_DIR");
+    char tmpl[] = "/tmp/jpegtestXXXXXX";
+    const std::string dir = std::string(mkdtemp(tmpl)) + "/";
+    setenv("CR_JPEG_DIR", dir.c_str(), 1);
+    std::vector<uint8_t> out;
+    std::string err;
+    CHECK(!cr::jpeg_fit("/etc/passwd", 10, 10, 1, 0, &out, &err), "a path outside the folder is refused");
+    CHECK(!cr::jpeg_fit(dir + "../x.jpg", 10, 10, 1, 0, &out, &err), "a path with .. is refused");
+    CHECK(!cr::jpeg_fit(dir + "sub/x.jpg", 10, 10, 1, 0, &out, &err), "a path in a sub-folder is refused");
+    CHECK(!cr::jpeg_fit(dir + "x.png", 10, 10, 1, 0, &out, &err), "a name not ending .jpg is refused");
+    FILE *f = std::fopen((dir + "bad.jpg").c_str(), "wb"); std::fputs("not a jpeg", f); std::fclose(f);
+    CHECK(!cr::jpeg_fit(dir + "bad.jpg", 10, 10, 1, 0, &out, &err), "a file that isn't a JPEG is refused");
+    symlink("/etc/passwd", (dir + "link.jpg").c_str());
+    CHECK(!cr::jpeg_fit(dir + "link.jpg", 10, 10, 1, 0, &out, &err), "a symlink is refused");
+    if (src) {
+        DIR *d = opendir(src);
+        int n = 0;
+        double ms = 0;
+        while (struct dirent *e = d ? readdir(d) : nullptr) {
+            std::string name = e->d_name;
+            if (name.size() < 5 || name.substr(name.size() - 4) != ".jpg" || n >= 20) continue;
+            const std::string to = dir + "c" + std::to_string(n) + ".jpg";
+            std::string cmd = "cp '" + std::string(src) + "/" + name + "' '" + to + "'";
+            if (std::system(cmd.c_str()) != 0) continue;
+            auto t0 = std::chrono::steady_clock::now();
+            const bool ok = cr::jpeg_fit(to, 300, 300, 0.9, 18, &out, &err);
+            ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (!ok) { std::printf("FAIL %s: %s\n", name.c_str(), err.c_str()); fails++; continue; }
+            n++;
+            if (n == 1) {
+                CHECK(out.size() == 300 * 300 * 4, "300 x 300 RGBA out");
+                CHECK(out[3] == 0 && out[(150 * 300 + 150) * 4 + 3] == 255, "corners rounded, the middle opaque");
+                FILE *o = std::fopen("/tmp/jpeg_fit_sample.rgba", "wb"); std::fwrite(out.data(), 1, out.size(), o); std::fclose(o);
+                std::system(("cp '" + to + "' /tmp/jpeg_fit_sample.jpg").c_str());
+            }
+        }
+        if (d) closedir(d);
+        std::printf("ok   %d covers fitted to 300 x 300, %.1f ms each on average\n", n, n ? ms / n : 0);
+    }
+    std::printf("%d ok, %d failed\n", oks, fails);
+    return fails ? 1 : 0;
+}

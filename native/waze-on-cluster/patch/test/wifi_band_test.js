@@ -13,8 +13,8 @@
 'use strict';
 var assert = require('assert');
 var fs = require('fs');
-var os = require('os');
 var path = require('path');
+var tmp = require('./tmp.js');
 var w = require('../wifi_band.js');
 
 var HDR = 'Inter-|   Receive                                                |  Transmit\n' +
@@ -118,7 +118,7 @@ function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 /* A sampler over fake files: files[path] = text. */
 function sampler(files, run, extra) {
     var t = { now: 1000000, logs: [], changes: 0 };
-    var dir = fs.mkdtempSync(path.join(os.tmpdir(), 'woc-wifi-'));
+    var dir = tmp.dir();
     t.file = path.join(dir, 'wifi-band.json');
     t.s = new w.Sampler(Object.assign({
         log: function (l) { t.logs.push(l); }, onChange: function () { t.changes++; }, file: t.file, busctl: run,
@@ -338,6 +338,25 @@ async function main() {
     await sleep(60);
     assert.deepStrictEqual([run.calls, t.logs, t.s.current(), t.samples], [[], [], null, 0]);
     console.log('ok   CarPlay gone before the first sample: no sample');
+
+    /* Cached D-Bus interface path: resample makes only Group + Frequency calls,
+     * re-walks on error or interface change. */
+    var cache = { iface: null, path: null }, runC = supplicant(BRCM);
+    assert.strictEqual(await new Promise(function (r) { w.readFreq('p2p-wlan0-1', runC, function (e, m) { r(e ? e.message : m); }, cache); }), 2462);
+    assert.strictEqual(runC.calls.length, 7, 'first read walks Interfaces');
+    assert.strictEqual(cache.iface, 'p2p-wlan0-1');
+    var beforeResample = runC.calls.length;
+    assert.strictEqual(await new Promise(function (r) { w.readFreq('p2p-wlan0-1', runC, function (e, m) { r(e ? e.message : m); }, cache); }), 2462);
+    assert.strictEqual(runC.calls.length - beforeResample, 2, 'cached resample queries only Group and Frequency');
+    /* Stale cached path: fails once and re-walks Interfaces cleanly. */
+    cache.path = ROOT + '/Interfaces/99';
+    var beforeStale = runC.calls.length;
+    assert.strictEqual(await new Promise(function (r) { w.readFreq('p2p-wlan0-1', runC, function (e, m) { r(e ? e.message : m); }, cache); }), 2462);
+    assert(runC.calls.length - beforeStale > 2 && cache.path === ROOT + '/Interfaces/3', 'stale cached path re-walks and refreshes cache');
+    /* Interface change: re-walks and caches the new interface. */
+    assert.strictEqual(await new Promise(function (r) { w.readFreq('p2p-wlan0-0', runC, function (e, m) { r(e ? e.message : m); }, cache); }), 5785);
+    assert.strictEqual(cache.iface, 'p2p-wlan0-0');
+    console.log('ok   wpa_supplicant D-Bus interface path cached across resamples; re-walks on error or interface change');
 }
 
 main().catch(function (e) { console.error(e); process.exit(1); });
