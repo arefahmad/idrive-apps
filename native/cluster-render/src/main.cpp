@@ -85,12 +85,17 @@ bool crs::service_config(const cld::Config &cfg, int generation, ServiceConfig *
         return false;
     const long max_kb = cfg.num("upload_kb_per_s"), step_kb = cfg.num("upload_step_kb_per_s");
     long floor_kb = cfg.num("upload_floor_kb_per_s");
+    const char *const instancing_key = generation == 8 ? "id8_instancing" : "instancing";
+    const long instancing = cfg.num(instancing_key);
     if (max_kb < 0 || max_kb > 1048576 || floor_kb < 0 || step_kb < 1 || cfg.num("upload_burst_ms") < 1 ||
         cfg.num("upload_burst_ms") > 1000 || cfg.num("fps") < 1 || cfg.num("fps") > 60 ||
         cfg.num("slow_flush_ms") < 10 || cfg.num("slow_flush_ms") > 10000 || cfg.num("fade_ms") < 0 ||
-        cfg.num("fade_ms") > 5000) {
-        *err = "upload_kb_per_s (0-1048576), upload_floor_kb_per_s (0 and up), upload_step_kb_per_s (1 and up), "
-               "upload_burst_ms (1-1000), slow_flush_ms (10-10000), fps (1-60) or fade_ms (0-5000) out of range";
+        cfg.num("fade_ms") > 5000 || (instancing != 0 && instancing != 1) ||
+        std::labs(cfg.num("scene_realtime_offset_ms")) > 86400000) {
+        *err = std::string("upload_kb_per_s (0-1048576), upload_floor_kb_per_s (0 and up), upload_step_kb_per_s (1 "
+                           "and up), upload_burst_ms (1-1000), slow_flush_ms (10-10000), fps (1-60), fade_ms "
+                           "(0-5000), scene_realtime_offset_ms (-86400000 to 86400000) or ") +
+               instancing_key + " (0, 1) out of range";
         return false;
     }
     /* A ceiling set below the floor is the cap: the governor then has no
@@ -100,10 +105,30 @@ bool crs::service_config(const cld::Config &cfg, int generation, ServiceConfig *
     sc.budget.max_bps = (uint64_t)max_kb * 1024;
     sc.budget.floor_bps = (uint64_t)floor_kb * 1024;
     sc.budget.step_bps = (uint64_t)step_kb * 1024;
+    const long guard_window = cfg.num("loss_guard_window_ms"), guard_strikes = cfg.num("loss_guard_strikes"),
+               guard_span = cfg.num("loss_guard_span_ms"), guard_ignition = cfg.num("loss_guard_ignition_ms");
+    if (guard_window < 0 || guard_window > 60000 || guard_strikes < 0 || guard_strikes > 10 || guard_span < 1000 ||
+        guard_span > 86400000 || guard_ignition < 1000 || guard_ignition > 86400000) {
+        *err = "loss_guard_window_ms (0-60000), loss_guard_strikes (0-10), loss_guard_span_ms (1000-86400000) or "
+               "loss_guard_ignition_ms (1000-86400000) out of range";
+        return false;
+    }
+    const long shader_pace = cfg.num("shader_pace_ms"), shader_burst = cfg.num("shader_burst");
+    if (shader_pace < 0 || shader_pace > 2000 || shader_burst < 1 || shader_burst > 256) {
+        *err = "shader_pace_ms (0-2000) or shader_burst (1-256) out of range";
+        return false;
+    }
+    sc.shader_burst = (int)shader_burst;
+    sc.shader_pace_ms = generation == 8 ? 0 : (int)shader_pace;   /* the iDrive 7 KOMBI's (README.md) */
+    sc.loss_guard.window_ms = guard_window;
+    sc.loss_guard.strikes = (int)guard_strikes;
+    sc.loss_guard.span_ms = guard_span;
+    sc.loss_guard.ignition_ms = guard_ignition;
     sc.slow_flush_ms = (int)cfg.num("slow_flush_ms");
     sc.upload_burst_ms = (int)cfg.num("upload_burst_ms");
     sc.fps = (int)cfg.num("fps");
     sc.fade_ms = (int)cfg.num("fade_ms");
+    sc.instancing = instancing == 1;
     sc.socket_path = cfg.str("socket_path");
     sc.socket_mode = (unsigned)std::strtoul(cfg.str("socket_mode").c_str(), nullptr, 8);
     sc.socket_group = cfg.str("socket_group");
@@ -112,9 +137,6 @@ bool crs::service_config(const cld::Config &cfg, int generation, ServiceConfig *
     sc.ceiling.path = "/var/opt/cluster-render/state/upload-ceiling";
     sc.ceiling.user_set = ceiling_set;
     sc.ceiling.firmware = firmware_id("/etc");
-    /* The coding image's layout is iDrive 7's. */
-    if (generation == 7)
-        sc.ceiling.kombi = kombi_variant("/dev/shm/rawcodingdata");
     sc.tcp_tables = {"/proc/net/tcp", "/proc/net/tcp6"};
     return true;
 }
