@@ -1330,7 +1330,7 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
                                  {"host_hide", "1"},
                                  {"fresh_ms", "1"},
                                  {"canvas", "1"},
-                                 {"jpeg", "1"},
+                                 {"jpeg", "2"},
                                  {"curves", "1"},
                                  {"nodes", "1"},
                                  {"draw", "1"},
@@ -2063,9 +2063,32 @@ void Server::op_on_layer(Client &c, const std::string &op, uint32_t ref, Layer *
         }
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
+        /* a backdrop (jpeg 2): blurred, dimmed and shaped by an r8 asset of the layer's size, here, not in the client */
+        double blur = 0, dim = 1, mask_ref = 0;
+        if (!num(j, "blur", 0, 256, &blur, &err) || !num(j, "dim", 0, 1, &dim, &err) ||
+            !num(j, "mask", 0, 4294967295.0, &mask_ref, &err)) {
+            error(c, op, ref, err);
+            return;
+        }
+        const uint8_t *mask = nullptr;
+        if (mask_ref) {
+            auto a = c.assets.find((uint32_t)mask_ref);
+            const Asset *at = a == c.assets.end() ? nullptr : comp_->asset(c.id, a->second);
+            if (!at || at->bpp() != 1 || at->params().w != im->width() || at->params().h != im->height() || !at->have() ||
+                at->pixels().size() < (size_t)im->width() * im->height()) {
+                error(c, op, ref, "a mask is an r8 asset of the layer's size, its pixels sent");
+                return;
+            }
+            mask = at->pixels().data();
+        }
         std::vector<uint8_t> px;
-        if (!cr::jpeg_fit(str(j, "path"), im->width(), im->height(), crop, (uint32_t)radius, &px, &err) ||
-            !im->update({}, px.data(), px.size(), &err)) {
+        if (!cr::jpeg_fit(str(j, "path"), im->width(), im->height(), crop, mask ? 0 : (uint32_t)radius, &px, &err)) {
+            error(c, op, ref, err);
+            return;
+        }
+        if (blur > 0 || dim < 1 || mask)
+            cr::jpeg_backdrop(&px, im->width(), im->height(), (uint32_t)(blur + 0.5), dim, mask);
+        if (!im->update({}, px.data(), px.size(), &err)) {
             error(c, op, ref, err);
             return;
         }

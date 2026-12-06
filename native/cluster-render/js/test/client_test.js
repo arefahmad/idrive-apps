@@ -48,6 +48,10 @@ const { ClusterRender } = require('../cluster_render_client.js');
 const { Font, Text } = require('../cluster_render_text.js');
 
 const bin = process.argv[2];
+/* cover files for jpeg: from a folder of the test's own (the service reads CR_JPEG_DIR in tests) */
+const jpegDir = fs.mkdtempSync('/tmp/crs-js-covers-') + '/';
+process.env.CR_JPEG_DIR = jpegDir;
+const COVER = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAQABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDiqKKK8A/Wz//Z', 'base64');
 const sock = '/tmp/crs-js-test-' + process.pid + '.sock';
 let failures = 0;
 function ok(name, cond) {
@@ -801,6 +805,34 @@ async function main() {
         q.close();
     }
 
+    {
+        /* a cover and its backdrop from the car's file (jpeg 2): the mask's pixels go first, then the backdrop */
+        fs.writeFileSync(jpegDir + 'cover_1.jpg', COVER);
+        ok('jpeg: the service takes covers and backdrops', ovl.jpegs && ovl.jpegBackdrops);
+        const cov = ovl.image({ target: 'panel', klass: 'content', x: 100, y: 100, w: 60, h: 60, iw: 60, ih: 60 });
+        ok('jpeg: a cover', ovl.jpeg(cov, jpegDir + 'cover_1.jpg', { crop: 0.9, radius: 6 }));
+        ovl.set(cov, { visible: true });
+        ok('jpeg: the cover shown', await until(() => eo.layer[cov] === 'shown', 1000));
+        const mask = ovl.asset({ target: 'panel', format: 'r8', w: 50, h: 40 });
+        const back = ovl.image({ target: 'panel', klass: 'content', x: 200, y: 100, w: 100, h: 80, iw: 50, ih: 40 });
+        const before = eo.refused.length;
+        ovl.pixels(mask, null, Buffer.alloc(50 * 40, 180));
+        ok('jpeg: a backdrop with blur, dim and mask', ovl.jpeg(back, jpegDir + 'cover_1.jpg', { blur: 4, dim: 0.6, mask: mask }));
+        ovl.set(back, { visible: true });
+        ok('jpeg: the backdrop shown, nothing refused', await until(() => eo.layer[back] === 'shown', 1000) &&
+            eo.refused.length === before);
+        const small = ovl.asset({ target: 'panel', format: 'r8', w: 10, h: 10 });
+        ovl.pixels(small, null, Buffer.alloc(100, 9));
+        ovl.jpeg(back, jpegDir + 'cover_1.jpg', { mask: small });
+        ok('jpeg: a mask of another size is refused with the reason',
+            await until(() => eo.refused.some((r) => r.indexOf('a mask is an r8 asset') >= 0), 1000));
+        ovl.jpeg(back, '/etc/passwd', { blur: 2 });
+        ok('jpeg: a file outside the covers folder is refused',
+            await until(() => eo.refused.some((r) => r.indexOf('a cover is a .jpg file') >= 0), 1000));
+        [cov, back, mask, small].forEach((r) => ovl.drop(r));
+        fs.unlinkSync(jpegDir + 'cover_1.jpg');
+    }
+
     clearInterval(feed);
     ok('frames stopping: the video is stalled after its stall time',
         await until(() => ew.layer[map] === 'stalled', 3000));
@@ -817,6 +849,7 @@ async function main() {
     try { fs.unlinkSync(sock); } catch (e) { /* the service removed it */ }
     fs.unlinkSync(file);
     fs.rmdirSync(scenes);
+    fs.rmdirSync(jpegDir);
     console.log(failures ? failures + ' FAILED' : 'all ok');
     process.exit(failures ? 1 : 0);
 }

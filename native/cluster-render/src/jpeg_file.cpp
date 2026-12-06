@@ -144,4 +144,57 @@ bool jpeg_fit(const std::string &path, uint32_t w, uint32_t h, double crop, uint
     return true;
 }
 
+void jpeg_backdrop(std::vector<uint8_t> *px, uint32_t w, uint32_t h, uint32_t blur, double dim, const uint8_t *mask)
+{
+    const size_t n = (size_t)w * h;
+    if (!w || !h || px->size() < n * 4)
+        return;
+    const uint32_t r = std::min<uint32_t>(blur, std::max(w, h));
+    if (r) {
+        std::vector<float> a(n * 3), b(n * 3);
+        for (size_t i = 0; i < n; i++)
+            for (int c = 0; c < 3; c++)
+                a[i * 3 + c] = (*px)[i * 4 + c];
+        const float k = 1.0f / (float)(2 * r + 1);
+        /* one pass along each row (horiz) or column, edges repeated */
+        auto pass = [&](const std::vector<float> &src, std::vector<float> &dst, bool horiz) {
+            const uint32_t lines = horiz ? h : w, len = horiz ? w : h;
+            const size_t step = horiz ? 3 : (size_t)w * 3;
+            const int last = (int)len - 1;
+            for (uint32_t l = 0; l < lines; l++) {
+                const size_t base0 = horiz ? (size_t)l * w * 3 : (size_t)l * 3;
+                for (int c = 0; c < 3; c++) {
+                    const size_t base = base0 + c;
+                    float sum = 0;
+                    for (int i = -(int)r; i <= (int)r; i++)
+                        sum += src[base + (size_t)(i < 0 ? 0 : i > last ? last : i) * step];
+                    for (int i = 0; i <= last; i++) {
+                        dst[base + (size_t)i * step] = sum * k;
+                        const int add = i + (int)r + 1, sub = i - (int)r;
+                        sum += src[base + (size_t)(add > last ? last : add) * step] - src[base + (size_t)(sub < 0 ? 0 : sub) * step];
+                    }
+                }
+            }
+        };
+        for (int t = 0; t < 3; t++) {
+            pass(a, b, true);
+            pass(b, a, false);
+        }
+        for (size_t i = 0; i < n; i++)
+            for (int c = 0; c < 3; c++) {
+                const float v = a[i * 3 + c];
+                (*px)[i * 4 + c] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v + 0.5f);
+            }
+    }
+    const double d = dim < 0 ? 0 : dim > 1 ? 1 : dim;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t *o = px->data() + i * 4;
+        if (d < 1)
+            for (int c = 0; c < 3; c++)
+                o[c] = (uint8_t)(o[c] * d + 0.5);
+        if (mask)
+            o[3] = mask[i];
+    }
+}
+
 }  // namespace cr

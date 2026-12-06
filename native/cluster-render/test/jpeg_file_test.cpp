@@ -53,6 +53,36 @@ int main()
         if (d) closedir(d);
         std::printf("ok   %d covers fitted to 300 x 300, %.1f ms each on average\n", n, n ? ms / n : 0);
     }
+    {
+        /* jpeg_backdrop: a flat picture stays flat when blurred, dims, and takes the mask's alpha */
+        std::vector<uint8_t> px(40 * 30 * 4), mask(40 * 30);
+        for (size_t i = 0; i < 40 * 30; i++) { px[i * 4] = 200; px[i * 4 + 1] = 100; px[i * 4 + 2] = 50; px[i * 4 + 3] = 255; mask[i] = (uint8_t)(i % 251); }
+        cr::jpeg_backdrop(&px, 40, 30, 6, 0.6, mask.data());
+        bool flat = true, alpha = true;
+        for (size_t i = 0; i < 40 * 30; i++) {
+            if (px[i * 4] != 120 || px[i * 4 + 1] != 60 || px[i * 4 + 2] != 30) flat = false;
+            if (px[i * 4 + 3] != mask[i]) alpha = false;
+        }
+        CHECK(flat, "a flat picture blurred and dimmed by 0.6");
+        CHECK(alpha, "the backdrop's alpha is the mask's");
+        /* a hard edge softens: the pixel beside it is between the two sides */
+        std::vector<uint8_t> e(20 * 20 * 4, 255);
+        for (int y = 0; y < 20; y++) for (int x = 0; x < 10; x++) for (int c = 0; c < 3; c++) e[(y * 20 + x) * 4 + c] = 0;
+        cr::jpeg_backdrop(&e, 20, 20, 3, 1, nullptr);
+        CHECK(e[(10 * 20 + 9) * 4] > 40 && e[(10 * 20 + 9) * 4] < 215 && e[(10 * 20 + 0) * 4] < 10, "an edge blurred, the far side kept");
+        CHECK(e[(10 * 20 + 9) * 4 + 3] == 255, "no mask: the alpha kept");
+        if (src) {
+            std::vector<uint8_t> m(300 * 300, 200), o2;
+            const std::string to = dir + "c0.jpg";
+            auto t0 = std::chrono::steady_clock::now();
+            if (cr::jpeg_fit(to, 300, 300, 1, 0, &o2, &err)) {
+                cr::jpeg_backdrop(&o2, 300, 300, 24, 0.6, m.data());
+                std::printf("ok   a 300 x 300 backdrop (fit, blur 24, dim, mask) in %.1f ms\n",
+                            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                FILE *o = std::fopen("/tmp/jpeg_backdrop_sample.rgba", "wb"); std::fwrite(o2.data(), 1, o2.size(), o); std::fclose(o);
+            }
+        }
+    }
     std::printf("%d ok, %d failed\n", oks, fails);
     return fails ? 1 : 0;
 }

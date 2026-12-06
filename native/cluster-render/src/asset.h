@@ -86,6 +86,8 @@ public:
      * outside it or data does not match. */
     bool update(const std::vector<crk::PixelRect> &rects, const uint8_t *data, size_t n, std::string *err);
     bool have() const { return have_; }
+    /* Its level 0 pixels as last sent (bpp() bytes each, rows of w). */
+    const std::vector<uint8_t> &pixels() const { return px_; }
 
     /* Its buffer in a published scene; false when refused. */
     bool attach(Graph *g);
