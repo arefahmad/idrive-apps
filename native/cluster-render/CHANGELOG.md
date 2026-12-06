@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.2
+
 - `jpeg` makes a backdrop too (hello `jpeg` 2): `blur`, `dim` and `mask` (an r8 asset of the layer's size) blur, dim and shape the cover natively, so a music widget's backdrop shows with its cover on a skip instead of being decoded, blurred and sent from JavaScript (~360 KB a song). A 300 x 300 backdrop: 9 ms on the build host.
 
 ## 0.9.1
