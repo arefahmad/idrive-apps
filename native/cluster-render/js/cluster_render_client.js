@@ -199,6 +199,7 @@ class ClusterRender extends EventEmitter {
         this.layers = new Map();     /* ref -> { kind, opts, uniforms, parts, binds, anims, image, dirty, whole } */
         this.nextRef = 1;
         this.pendingFrames = new Map();   /* ref -> frame message waiting for the socket */
+        this.jpegAfter = new Map();   /* ref -> a backdrop's jpeg message waiting for its mask's pixels (_jpegsAfter) */
         this.blocked = false;
         this.inbuf = Buffer.alloc(0);
         this.backend = '';
@@ -253,6 +254,7 @@ class ClusterRender extends EventEmitter {
             this.ready = false;
             this.connected = false;
             this.pendingFrames.clear();
+            this.jpegAfter.clear();
             this._releaseFpsCap();
             this._releaseQuarantine();
             if (wasReady) this.emit('disconnected');
@@ -297,7 +299,9 @@ class ClusterRender extends EventEmitter {
                 });
             Object.keys(l.uniforms).forEach((k) => this._send(l.uniforms[k]));
             if ((l.kind === 'image' || l.kind === 'asset') && l.have) { l.whole = true; l.dirty = []; l.dirtyBytes = 0; }
-            if (l.jpegMsg) this._send(l.jpegMsg);
+            /* a backdrop's after its mask's pixels, which go with the frames once the service is ready */
+            if (l.jpegMsg && l.jpegMsg.mask) this.jpegAfter.set(ref, l.jpegMsg);
+            else if (l.jpegMsg) this._send(l.jpegMsg);
         }));
         this.layers.forEach((l) => Object.keys(l.binds).forEach((k) => {
             if ((ClusterRender._late(l) || inCanvas(l.binds[k].asset)) === canvases) this._send(l.binds[k].msg);
@@ -346,7 +350,8 @@ class ClusterRender extends EventEmitter {
             this.values = ev.values === 1;   /* takes shared values (value(), link()) */
             this.sceneAnim = ev.scene_anim === 1;   /* takes --play and --skip edit lines */
             this.texts = ev.text === 1;
-            this.jpegs = ev.jpeg === 1;   /* the service decodes cover files itself (jpeg) */
+            this.jpegs = ev.jpeg >= 1;   /* the service decodes cover files itself (jpeg) */
+            this.jpegBackdrops = ev.jpeg >= 2;   /* ... and makes a backdrop of one (jpeg blur, dim, mask) */
             this.overOrder = ev.over_order === 1;   /* takes a scene's over_order */
             this.cuts = ev.cutout === 1;   /* takes cut-outs (cutout()) */
             this.ready = true;
@@ -445,6 +450,18 @@ class ClusterRender extends EventEmitter {
             const m = this.pendingFrames.get(ref);
             this.pendingFrames.delete(ref);
             if (!this.sock.write(m)) this.blocked = true;
+        }
+        this._jpegsAfter();
+    }
+
+    /* Backdrops (jpeg with a mask) held until their mask asset's pixels went. */
+    _jpegsAfter() {
+        if (!this.sock || !this.ready) return;
+        for (const [ref, m] of Array.from(this.jpegAfter)) {
+            const a = this.layers.get(m.mask);
+            if (a && (a.whole || a.dirty.length)) continue;
+            this.jpegAfter.delete(ref);
+            if (this.layers.get(ref) && this.layers.get(ref).jpegMsg === m) this._send(m);
         }
     }
 
@@ -1051,6 +1068,8 @@ class ClusterRender extends EventEmitter {
      * An image layer's picture from a cover file the car's media service wrote (/tmp/mediaramdisk_hu/covers/*.jpg):
      * the service decodes it and fits it to the layer (opts.crop 0.25-1: the top-left part of its square; opts.radius:
      * rounded corners, px). Only to a service whose hello has jpeg 1. Sent again after a reconnect; pixels() replaces it.
+     * A backdrop (hello jpeg 2): opts.blur (box blur, px of the layer's picture), opts.dim (0-1, the colours times it)
+     * and opts.mask (the ref of an r8 asset of the layer's size: its alpha, radius ignored).
      */
     jpeg(ref, path, opts) {
         const l = this.layers.get(ref);
@@ -1058,8 +1077,15 @@ class ClusterRender extends EventEmitter {
         const m = { op: 'jpeg', ref: ref, path: String(path) };
         if (opts && opts.crop !== undefined) m.crop = opts.crop;
         if (opts && opts.radius !== undefined) m.radius = opts.radius;
+        if (opts && (opts.blur !== undefined || opts.dim !== undefined || opts.mask !== undefined)) {
+            if (!this.jpegBackdrops) return false;
+            if (opts.blur !== undefined) m.blur = opts.blur;
+            if (opts.dim !== undefined) m.dim = opts.dim;
+            if (opts.mask !== undefined) m.mask = opts.mask;
+        }
         l.jpegMsg = m;
         l.have = false;
+        if (m.mask) { this.jpegAfter.set(ref, m); this._pump(); return true; }
         if (this.sock) this._send(m);
         return true;
     }

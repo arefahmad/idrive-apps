@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `jpeg` makes a backdrop too (hello `jpeg` 2): `blur`, `dim` and `mask` (an r8 asset of the layer's size) blur, dim and shape the cover natively, so a music widget's backdrop shows with its cover on a skip instead of being decoded, blurred and sent from JavaScript (~360 KB a song). A 300 x 300 backdrop: 9 ms on the build host.
+
 ## 0.9.1
 
 - `jpeg` (an image layer's picture from a cover file the car's media service wrote, decoded natively with stb_image and fitted to the layer: crop, rounded corners; hello `jpeg` 1): a client shows a song's cover by naming the file instead of decoding it in JavaScript and sending its pixels. 20 covers to 300 x 300: 8.6 ms each on the build host.

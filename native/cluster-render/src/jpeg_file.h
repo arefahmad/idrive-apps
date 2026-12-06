@@ -22,4 +22,12 @@ extern const char *const kJpegDir;
 bool jpeg_fit(const std::string &path, uint32_t w, uint32_t h, double crop, uint32_t radius, std::vector<uint8_t> *out,
               std::string *err);
 
+/*
+ * A backdrop made from the fitted picture in place (w x h RGBA): softened by a box blur of `blur` pixels (three passes
+ * each way, close to a gaussian; 0: none), its colours times `dim` (0-1), and its alpha the mask's (w x h, one byte a
+ * pixel; nullptr: kept). What a client did per song in JavaScript (decode, blur, mask, send ~360 KB), done here in a
+ * few ms so the backdrop shows with its cover.
+ */
+void jpeg_backdrop(std::vector<uint8_t> *px, uint32_t w, uint32_t h, uint32_t blur, double dim, const uint8_t *mask);
+
 }  // namespace cr
