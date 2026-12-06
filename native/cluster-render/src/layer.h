@@ -304,6 +304,8 @@ public:
     LayerKind layer_kind() const override { return LayerKind::Image; }
     const char *kind() const override { return "image"; }
     static const char *size_error(uint32_t w, uint32_t h);
+    uint32_t width() const { return w_; }
+    uint32_t height() const { return h_; }
 
     /* Rectangles of new pixels, each's rows packed one after another in
      * data (4 bytes a pixel); none: data is the whole image. False with

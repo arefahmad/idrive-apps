@@ -297,6 +297,7 @@ class ClusterRender extends EventEmitter {
                 });
             Object.keys(l.uniforms).forEach((k) => this._send(l.uniforms[k]));
             if ((l.kind === 'image' || l.kind === 'asset') && l.have) { l.whole = true; l.dirty = []; l.dirtyBytes = 0; }
+            if (l.jpegMsg) this._send(l.jpegMsg);
         }));
         this.layers.forEach((l) => Object.keys(l.binds).forEach((k) => {
             if ((ClusterRender._late(l) || inCanvas(l.binds[k].asset)) === canvases) this._send(l.binds[k].msg);
@@ -344,7 +345,8 @@ class ClusterRender extends EventEmitter {
             this.cubeMaps = ev.cube === 1;   /* takes cube map assets */
             this.values = ev.values === 1;   /* takes shared values (value(), link()) */
             this.sceneAnim = ev.scene_anim === 1;   /* takes --play and --skip edit lines */
-            this.texts = ev.text === 1;   /* takes fonts and text layers (font(), text()) */
+            this.texts = ev.text === 1;
+            this.jpegs = ev.jpeg === 1;   /* the service decodes cover files itself (jpeg) */
             this.overOrder = ev.over_order === 1;   /* takes a scene's over_order */
             this.cuts = ev.cutout === 1;   /* takes cut-outs (cutout()) */
             this.ready = true;
@@ -1045,9 +1047,27 @@ class ClusterRender extends EventEmitter {
     /* An image or asset update: rects ([{x, y, w, h}]) with their rows
      * packed one rect after another in px, or no rects (null) and the whole
      * image. */
+    /*
+     * An image layer's picture from a cover file the car's media service wrote (/tmp/mediaramdisk_hu/covers/*.jpg):
+     * the service decodes it and fits it to the layer (opts.crop 0.25-1: the top-left part of its square; opts.radius:
+     * rounded corners, px). Only to a service whose hello has jpeg 1. Sent again after a reconnect; pixels() replaces it.
+     */
+    jpeg(ref, path, opts) {
+        const l = this.layers.get(ref);
+        if (!l || l.kind !== 'image' || !this.jpegs) return false;
+        const m = { op: 'jpeg', ref: ref, path: String(path) };
+        if (opts && opts.crop !== undefined) m.crop = opts.crop;
+        if (opts && opts.radius !== undefined) m.radius = opts.radius;
+        l.jpegMsg = m;
+        l.have = false;
+        if (this.sock) this._send(m);
+        return true;
+    }
+
     pixels(ref, rects, px) {
         const l = this.layers.get(ref);
         if (!l || !l.image) return false;
+        l.jpegMsg = null;
         const iw = l.iw, ih = l.ih, bpp = l.bpp;
         if ((l.compressed || l.wholeOnly) && rects && rects.length) return false;
         if (l.wholeOnly && l.have) return false;   /* a cube map is sent once, as the service takes it */

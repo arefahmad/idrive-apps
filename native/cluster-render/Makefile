@@ -62,7 +62,7 @@ H = $(BUILD)/host
 KIT_SRC  = kit/dirty_tiles.cpp kit/yuv_atlas.cpp kit/block_pack.cpp
 CORE_SRC = src/slots.cpp src/governor.cpp src/stack.cpp src/recv_buffer.cpp src/layer.cpp src/video_layer.cpp \
            src/video_composite.cpp src/mesh_layer.cpp src/occlusion.cpp src/asset.cpp src/canvas.cpp src/curves.cpp src/compositor.cpp src/scene_file.cpp \
-           src/scene_edit.cpp src/text_layer.cpp \
+           src/scene_edit.cpp src/text_layer.cpp src/jpeg_file.cpp \
            src/server.cpp src/service.cpp src/dcsm2_port.cpp src/dcsm27_port.cpp src/ramses_console.cpp \
            src/ceiling_memory.cpp src/link_trace.cpp src/loss_guard.cpp client/protocol.cpp src/log.cpp
 CORE_H   = $(wildcard src/*.h kit/*.h include/cluster_render/*.h)
@@ -80,7 +80,7 @@ CPP_TESTS = $(H)/log_test $(H)/slots_test $(H)/governor_test $(H)/ceiling_test $
 	$(H)/service_test $(H)/idle_memory_test \
 	$(H)/dcsm2_port_test $(H)/ramses_console_test $(H)/ramses_dlt_test $(H)/dcsm27_port_test $(H)/generation_test $(H)/holds_test \
 	$(H)/head_unit_test $(H)/refused_test $(H)/recv_buffer_test $(H)/scene_test $(H)/settings_test $(H)/text_gl_check \
-	$(H)/loss_guard_test
+	$(H)/loss_guard_test $(H)/jpeg_file_test
 
 all: test
 
@@ -202,6 +202,9 @@ $(H)/dcsm2_port_test: $(O)/test/dcsm2_port_test.o $(O)/src/dcsm2_port.o $(O)/src
 $(H)/dcsm27_port_test: $(O)/test/dcsm27_port_test.o $(O)/src/dcsm27_port.o $(O)/src/slots.o $(O)/src/governor.o \
 		$(O)/src/log.o
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
+
+$(H)/jpeg_file_test: $(O)/test/jpeg_file_test.o $(O)/src/jpeg_file.o
+	$(CXX) $(CXXFLAGS) -o $@ $^
 
 $(H)/generation_test: $(O)/test/generation_test.o $(O)/src/generation.o
 	$(CXX) $(CXXFLAGS) -o $@ $^

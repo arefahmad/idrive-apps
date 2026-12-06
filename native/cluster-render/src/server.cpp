@@ -3,6 +3,7 @@
 #include "server.h"
 
 #include "curves.h"
+#include "jpeg_file.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -1329,6 +1330,7 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
                                  {"host_hide", "1"},
                                  {"fresh_ms", "1"},
                                  {"canvas", "1"},
+                                 {"jpeg", "1"},
                                  {"curves", "1"},
                                  {"nodes", "1"},
                                  {"draw", "1"},
@@ -1456,7 +1458,7 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
         }
     }
     static const char *const ops[] = {"set", "uniform", "drop", "bind", "link", "part", "transform", "animate", "stop",
-                                      "text"};
+                                      "text", "jpeg"};
     if (std::find(std::begin(ops), std::end(ops), op) == std::end(ops)) {
         error(c, op, ref, "unknown op");
         return;
@@ -2047,6 +2049,33 @@ void Server::op_on_layer(Client &c, const std::string &op, uint32_t ref, Layer *
     }
     const uint32_t part = (uint32_t)part_d;
     const bool mesh = l->layer_kind() == LayerKind::Mesh;
+    if (op == "jpeg") {
+        /* a cover the car's media service wrote: decoded here, fitted to the image layer (jpeg_file.h) */
+        if (l->layer_kind() != LayerKind::Image) {
+            error(c, op, ref, "only an image layer takes a jpeg");
+            return;
+        }
+        ImageLayer *im = static_cast<ImageLayer *>(l);
+        double crop = 1, radius = 0;
+        if (!num(j, "crop", 0.25, 1, &crop, &err) || !num(j, "radius", 0, 1024, &radius, &err)) {
+            error(c, op, ref, err);
+            return;
+        }
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        std::vector<uint8_t> px;
+        if (!cr::jpeg_fit(str(j, "path"), im->width(), im->height(), crop, (uint32_t)radius, &px, &err) ||
+            !im->update({}, px.data(), px.size(), &err)) {
+            error(c, op, ref, err);
+            return;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        status_gen_++;
+        const long us = (t1.tv_sec - t0.tv_sec) * 1000000L + (t1.tv_nsec - t0.tv_nsec) / 1000;
+        log_info("client %llu (%s): jpeg into layer %u (%ux%u) in %ld us", (unsigned long long)c.id, c.app.c_str(), ref,
+                 im->width(), im->height(), us);
+        return;
+    }
     if (op == "text") {
         if (l->layer_kind() != LayerKind::Text) {
             error(c, op, ref, "only a text layer takes text");

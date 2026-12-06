@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `jpeg` (an image layer's picture from a cover file the car's media service wrote, decoded natively with stb_image and fitted to the layer: crop, rounded corners; hello `jpeg` 1): a client shows a song's cover by naming the file instead of decoding it in JavaScript and sending its pixels. 20 covers to 300 x 300: 8.6 ms each on the build host.
+
 ## 0.9.1
 
 The log file on the head unit's flash takes at most 512 bytes a second (64 KB in reserve), so no run of repeated lines can wear it; the journal still gets every line. A display that keeps refusing writes or flushes is logged at most once every 10 s, and the RAMSES lines past 30 a minute are counted in one line with the next line kept.
