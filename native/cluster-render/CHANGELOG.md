@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.3
+
 - The cluster panel's layers (an ETA strip, a music widget) write from the HUD's share of the upload budget (`panel_budget_share = 1`, the default): behind a map video spending the whole 2000 KB/s cap they were held thousands of times a minute and froze for seconds. They take at most half, only what they spend; their bytes never move the cap. `panel_budget_share = 0` keeps the old way.
 
 ## 0.9.2
