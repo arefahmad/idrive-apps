@@ -188,6 +188,10 @@ void define_keys(cld::Config *cfg)
     cfg->define("panel_size", "1920x720");
     cfg->define("panel_linger_ms", "3000");
     cfg->define("panel_take_over_stock", "0");
+    /* The panel's small pictures (an ETA strip, a music widget) write from the HUD's share of the budget: behind a
+     * map video that spends the whole cap they waited thousands of holds a minute (Dec 7, a car: 0-5 writes a
+     * minute while the map wrote 118 MB). */
+    cfg->define("panel_budget_share", "1");
     cfg->define("hud_linger_ms", "3000");
     cfg->define("hud_take_over_stock", "0");
     /* the stock pop-up slots each target gives way to, and how long after */
@@ -328,6 +332,10 @@ bool load_targets(const cld::Config &cfg, int generation, std::vector<TargetSpec
                     if (!ysl.empty())
                         t.yield_slots.push_back(std::strtoull(ysl.c_str(), nullptr, 0));
             }
+            /* <target>_budget_share = 1: its layers write from the HUD's share of the upload budget (the HUD
+             * always does) */
+            if (name != "hud" && cfg.has((p + "budget_share").c_str()))
+                t.share = cfg.num((p + "budget_share").c_str()) != 0;
             if (cfg.has((p + "yield_ms").c_str()))
                 t.yield_ms = (int)cfg.num((p + "yield_ms").c_str());
             if (t.yield_ms < 0 || t.yield_ms > 60000) {

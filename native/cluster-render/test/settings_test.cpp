@@ -229,6 +229,30 @@ int main()
         m = TargetSpec();
         ok("map_yield_slots = (empty) in the local conf: no yield slots",
            map(true, {"map_yield_slots ="}, &m) && m.yield_slots.empty());
+        /* the panel writes from the HUD's share (panel_budget_share), the map from the cap */
+        const auto panel = [&err](bool shipped_conf, const std::vector<std::string> &pairs, TargetSpec *out) {
+            cld::Config c;
+            define_keys(&c);
+            if (shipped_conf && !c.load("cluster-render.conf", &err))
+                return false;
+            for (const std::string &p : pairs)
+                if (!c.set_pair(p, &err))
+                    return false;
+            std::vector<TargetSpec> t;
+            if (!load_targets(c, 7, &t, &err))
+                return false;
+            for (const TargetSpec &s : t)
+                if (s.name == "panel") {
+                    *out = s;
+                    return true;
+                }
+            return false;
+        };
+        TargetSpec pn;
+        ok("panel_budget_share as shipped and by default: the panel shares, the map doesn't",
+           panel(true, {}, &pn) && pn.share && map(true, {}, &m) && !m.share && panel(false, {}, &pn) && pn.share);
+        pn = TargetSpec();
+        ok("panel_budget_share = 0: from the cap, as before", panel(true, {"panel_budget_share = 0"}, &pn) && !pn.share);
     }
 
     {
