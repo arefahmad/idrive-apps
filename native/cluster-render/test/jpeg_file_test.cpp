@@ -26,7 +26,7 @@ int main()
     CHECK(!cr::jpeg_fit(dir + "x.png", 10, 10, 1, 0, &out, &err), "a name not ending .jpg is refused");
     FILE *f = std::fopen((dir + "bad.jpg").c_str(), "wb"); std::fputs("not a jpeg", f); std::fclose(f);
     CHECK(!cr::jpeg_fit(dir + "bad.jpg", 10, 10, 1, 0, &out, &err), "a file that isn't a JPEG is refused");
-    symlink("/etc/passwd", (dir + "link.jpg").c_str());
+    CHECK(symlink("/etc/passwd", (dir + "link.jpg").c_str()) == 0, "a symlink made");
     CHECK(!cr::jpeg_fit(dir + "link.jpg", 10, 10, 1, 0, &out, &err), "a symlink is refused");
     if (src) {
         DIR *d = opendir(src);
@@ -47,7 +47,7 @@ int main()
                 CHECK(out.size() == 300 * 300 * 4, "300 x 300 RGBA out");
                 CHECK(out[3] == 0 && out[(150 * 300 + 150) * 4 + 3] == 255, "corners rounded, the middle opaque");
                 FILE *o = std::fopen("/tmp/jpeg_fit_sample.rgba", "wb"); std::fwrite(out.data(), 1, out.size(), o); std::fclose(o);
-                std::system(("cp '" + to + "' /tmp/jpeg_fit_sample.jpg").c_str());
+                CHECK(std::system(("cp '" + to + "' /tmp/jpeg_fit_sample.jpg").c_str()) == 0, "the sample's JPEG copied beside it");
             }
         }
         if (d) closedir(d);
