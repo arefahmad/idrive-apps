@@ -14,7 +14,6 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const keeper = require('./keeper.js');
 const tmp = require('./tmp.js');
 
@@ -83,7 +82,7 @@ function journal(n, liveOnly) {
         else if (r === 3) out.push(entry({ _SYSTEMD_UNIT: unit, SYSLOG_IDENTIFIER: ident, _PID: '42', MESSAGE: pick(TRIGGERS) }));
         else if (r === 4) out.push(entry({ _SYSTEMD_UNIT: unit, SYSLOG_IDENTIFIER: ident, _PID: '7', MESSAGE: 'line one\r\nline two\n\nthree ' + words(3) }));
         else if (r === 5) {
-            const b = Buffer.concat([Buffer.from('bin '), crypto.randomBytes(0), Buffer.from([0xff, 0xc3, 0x28, 0xe2, 0x82, 0x41, 0xf0, 0x9f, 0x92, 0xa5, 0xed, 0xa0, 0x80, 0x0a, 0x7a])]);
+            const b = Buffer.concat([Buffer.from('bin '), Buffer.from([0xff, 0xc3, 0x28, 0xe2, 0x82, 0x41, 0xf0, 0x9f, 0x92, 0xa5, 0xed, 0xa0, 0x80, 0x0a, 0x7a])]);
             out.push(entry({ _SYSTEMD_UNIT: unit, SYSLOG_IDENTIFIER: [0x63, 0x70], _PID: '8', MESSAGE: Array.from(b) }));
         } else if (r === 6) {
             /* past LINE_MAX, a multi-byte character across the cut */
@@ -128,6 +127,11 @@ async function service(impl, backlog, live, inRam) {
         { mode: 0o755 });
     const env = Object.assign({}, process.env, { WOC_JOURNAL_DIR: ram, WOC_JOURNAL_KEPT: kept, WOC_JOURNALCTL: ctl, WOC_JOURNAL_FLUSH_MS: '50',
         WOC_JOURNAL_KEEP_DELAY_MS: '200', WOC_JOURNAL_KEEP_AFTER_MS: '100000', WOC_JOURNAL_KEEP_GAP_MS: '100000', WOC_JOURNAL_LOAD_MS: '600000' });
+    if (!fs.existsSync('/proc/self/stat')) {
+        env.WOC_PROC = path.join(d, 'proc');
+        fs.mkdirSync(path.join(env.WOC_PROC, '7'), { recursive: true });
+        fs.writeFileSync(path.join(env.WOC_PROC, '7/stat'), '7 (woc-journal) S ' + '0 '.repeat(18) + '123\n');
+    }
     const c = impl.command([]);
     const child = require('child_process').spawn(c.file, c.args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
@@ -144,8 +148,16 @@ async function service(impl, backlog, live, inRam) {
     return { d, ram, kept, out };
 }
 
+/* The journal's files; the native keeper's samples (samples.log, sampler.rs),
+ * which journal_keep.js does not keep, are left out. */
+function journalFiles(d) {
+    const f = files(d);
+    Object.keys(f).filter((n) => /^samples\.log/.test(n)).forEach((n) => { delete f[n]; });
+    return f;
+}
+
 function sameFiles(a, b, what) {
-    const fa = files(a), fb = files(b);
+    const fa = journalFiles(a), fb = journalFiles(b);
     assert.deepStrictEqual(Object.keys(fb), Object.keys(fa), what + ': the same files');
     for (const n of Object.keys(fa)) {
         if (!fa[n].equals(fb[n])) {
@@ -180,6 +192,8 @@ test('this boot so far and live lines: the same lines in the same files, the sam
     if (runs.length < 2) return;
     sameFiles(runs[0].ram, runs[1].ram, 'RAM');
     sameKept(runs[0].kept, runs[1].kept, '/var/opt');
+    const samples = (files(runs[1].ram)['samples.log'] || Buffer.alloc(0)).toString('utf8');
+    assert(/^\d{4}-\d\d-\d\dT[\d:.]+Z (# proc woc-journal\/\d+ found|dt=\d+ took=\d+ )/m.test(samples), 'the native keeper samples: ' + samples.slice(0, 400));
 });
 
 test('a restart: only what follows the newest line kept, over the other keeper\'s files too', async (impls) => {
@@ -268,7 +282,7 @@ test('keep shutdown over the same files: the same file kept, condensed, windowed
         fs.writeFileSync(path.join(kept, 'journal-20261101T000000Z-shutdown-2.log'), 'old');
         fs.writeFileSync(path.join(kept, 'other.txt'), 'kept');
         const env = Object.assign({}, process.env, { WOC_JOURNAL_DIR: ram, WOC_JOURNAL_KEPT: kept });
-        const r = keeper.implementations().find((x) => x.name === impl.name).command(['keep', 'shutdown']);
+        const r = impl.command(['keep', 'shutdown']);
         const res = require('child_process').spawnSync(r.file, r.args, { env, encoding: 'utf8' });
         assert.strictEqual(res.status, 0, impl.name + ': ' + res.stderr);
         assert(/^journal-keep: kept journal-\d{8}T\d{6}Z-shutdown\.log$/.test(res.stdout.trim()), impl.name + ': ' + res.stdout);

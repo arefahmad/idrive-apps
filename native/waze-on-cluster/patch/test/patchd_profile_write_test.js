@@ -18,7 +18,7 @@
 'use strict';
 var cp = require('child_process');
 var fs = require('fs');
-var net = require('net');
+var request = require('./patchd_request.js');
 var path = require('path');
 var tmp = require('./tmp.js');
 
@@ -31,24 +31,11 @@ var PROFILES = path.join(dir, 'profiles.json');
 var SAVE_MS = 200;
 fs.writeFileSync(CONF, 'upload_kb_per_s = 3000\n');
 
-var ENV = Object.assign({}, process.env, {
+var ENV = require('./patchd_env.js')(dir, {
     WOC_PATCH_SOCK: SOCK,
     WOC_PATCH_GROUP: '',
     WOC_LOCAL_CONF: CONF,
     WOC_STATE_DIR: dir,
-    WOC_CARPLAY: path.join(dir, 'no-carplay'),
-    WOC_STREAM_STATE: path.join(dir, 'no-stream.json'),
-    WOC_RESYNC_FILE: path.join(dir, 'resync.json'),
-    WOC_RECMGR_CONF: path.join(dir, 'no-recmgr'),
-    WOC_RECMGR_AT_BOOT: path.join(dir, 'no-recmgr-at-boot.json'),
-    WOC_PROC_STAT: path.join(dir, 'no-stat'),
-    WOC_BOOT_ID: path.join(dir, 'no-boot-id'),
-    WOC_MOUNT: path.join(dir, 'no-mount'),
-    WOC_PROC_MOUNTS: path.join(dir, 'no-mounts'),
-    WOC_CAPTURE_SOCK: path.join(dir, 'no-capture.sock'),
-    WOC_DLT_RECEIVE: path.join(dir, 'no-dlt-receive'),
-    WOC_DLT_RETRY_MS: '600000',
-    WOC_REMOUNT_LOCK: path.join(dir, 'remount.lock'),
     WOC_MAP_SAVE_MS: String(SAVE_MS),
     WOC_SAVE_RETRY_MS: '300',
 });
@@ -67,46 +54,13 @@ async function stop() {
     c.kill();
     await new Promise(function (resolve) { c.on('exit', resolve); });
 }
-/* Several requests on one connection, written at once; resolves to their replies. */
-function askAll(list) {
-    return new Promise(function (resolve, reject) {
-        var s = net.connect(SOCK), buf = '', replies = [];
-        s.setEncoding('utf8');
-        s.on('connect', function () { s.write(list.map(function (o) { return JSON.stringify(o) + '\n'; }).join('')); });
-        s.on('data', function (d) {
-            buf += d;
-            var i;
-            while ((i = buf.indexOf('\n')) >= 0) {
-                var m = null;
-                try { m = JSON.parse(buf.slice(0, i)); } catch (e) {}
-                buf = buf.slice(i + 1);
-                if (m && /-reply$/.test(m.ev)) replies.push(m);
-            }
-            if (replies.length === list.length) { s.end(); resolve(replies); }
-        });
-        s.on('error', reject);
-        setTimeout(function () { reject(new Error('no replies to ' + JSON.stringify(list))); }, 5000);
-    });
-}
+function askAll(list) { return request(SOCK, list); }
 function ask(obj) { return askAll([obj]).then(function (r) { return r[0]; }); }
 /* The status a new connection gets; statusNext: the next status after it. */
-function statusNow(next) {
-    return new Promise(function (resolve, reject) {
-        var s = net.connect(SOCK), buf = '', seen = 0;
-        s.setEncoding('utf8');
-        s.on('data', function (d) {
-            buf += d;
-            var i;
-            while ((i = buf.indexOf('\n')) >= 0) {
-                var m = null;
-                try { m = JSON.parse(buf.slice(0, i)); } catch (e) {}
-                buf = buf.slice(i + 1);
-                if (m && m.ev === 'status' && seen++ === (next ? 1 : 0)) { s.end(); resolve(m); return; }
-            }
-        });
-        s.on('error', reject);
-        setTimeout(function () { reject(new Error('no status')); }, 5000);
-    });
+async function statusNow(next) {
+    var seen = 0;
+    var replies = await request(SOCK, [], m => m.ev === 'status' && seen++ === (next ? 1 : 0));
+    return replies[0];
 }
 function statusNext() { return statusNow(true); }
 function state() {

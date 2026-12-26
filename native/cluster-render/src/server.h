@@ -17,6 +17,7 @@
 #include <functional>
 #include <deque>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -129,8 +130,8 @@ private:
         std::deque<int> fds;
         /* By video layer ref: its shared frames (PROTOCOL.md "Shared frames"). */
         struct Shm {
-            uint8_t *map = nullptr;
-            size_t size = 0, slot_bytes = 0;
+            std::shared_ptr<uint8_t> map;
+            size_t slot_bytes = 0;
             unsigned slots = 0;
             uint64_t frames = 0;   /* taken from it */
         };
@@ -142,7 +143,6 @@ private:
     void op_slot(Client &c, uint32_t ref, Layer *l, const cr::Json &j, int64_t now_ms);
     void on_slot(Client &c, const char *body, size_t n, int64_t now_ms);
     void handle_slot(Client &c, uint32_t ref, Layer *l, unsigned k, int64_t now_ms);
-    static void unmap(Client::Shm *m);
 
     void accept_client(int64_t now_ms);
     void read_client(Client &c, int64_t now_ms);
@@ -158,6 +158,7 @@ private:
     /* A layer of c waiting for the scene file on its target ("scene"): the
      * scene's ref when it is c's, else its client's app. */
     std::string scene_reason(const Client &c, uint32_t layer) const;
+    int draw_target(Client &c, const char *op, uint32_t ref, const cr::Json &j);
     void op_layer(Client &c, const cr::Json &j, int64_t now_ms);
     void op_asset(Client &c, const cr::Json &j);
     void op_canvas(Client &c, const cr::Json &j);
@@ -176,9 +177,13 @@ private:
     /* For the status and the log: owner's host from layers of target
      * hosted, and whether it is live or why not. */
     std::string layer_host_text(int hosted, uint64_t owner) const;
+public:
+    /* A host's layout: <owner>/<name> (PROTOCOL.md "host"). */
+    static bool valid_layout(const std::string &s);
+private:
     /* set, uniform, bind, part, transform, animate and stop. */
     void op_on_layer(Client &c, const std::string &op, uint32_t ref, Layer *l, const cr::Json &j);
-    void op_uniform(Client &c, uint32_t ref, Layer *l, const cr::Json &j);
+    void op_uniform(Client &c, uint32_t ref, Layer *l, uint32_t part, const cr::Json &j);
     bool apply(Layer *l, const cr::Json &j, std::string *err);
     /* The loss guard's name for c's app: its hello's, "?" for none. */
     static std::string app_key(const Client &c) { return c.app.empty() ? std::string("?") : c.app; }

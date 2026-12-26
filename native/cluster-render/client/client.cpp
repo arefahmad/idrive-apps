@@ -173,7 +173,7 @@ void Client::disconnect(int64_t now_ms)
     }
     for (auto &kv : layers_)
         kv.second.sent = false;
-    repeats_ = always_packed_ = preload_ = others_fps_ = render_state_ = samplers_ = host_layers_ = host_hide_ = fresh_ms_ = canvas_ = curves_ = nodes_ = draw_ = instances_ = cube_ = values_ = shm_frames_ = bin_slot_ = scene_anim_ = over_order_ = text_ = false;
+    repeats_ = always_packed_ = preload_ = others_fps_ = render_state_ = samplers_ = host_layers_ = host_hide_ = host_layout_ = host_card_ = fresh_ms_ = canvas_ = curves_ = nodes_ = draw_ = instances_ = cube_ = values_ = shm_frames_ = bin_slot_ = scene_anim_ = over_order_ = text_ = false;
     shm_.clear();
     shm_due_.clear();
     if (cur_fd_ >= 0)
@@ -221,8 +221,7 @@ void Client::poll(int64_t now_ms)
         return;
     }
     read_events();
-    if (fd_ >= 0)
-        write_out();
+    send_now();
     if (fd_ < 0)
         retry_ms_ = now_ms + kBackoff[backoff_ < 3 ? backoff_ : 3];
 }
@@ -269,6 +268,8 @@ void Client::read_events()
             samplers_ = j["samplers"] == "1";
             host_layers_ = j["host_layers"] == "1";
             host_hide_ = j["host_hide"] == "1";
+            host_layout_ = j["host_layout"] == "1";
+            host_card_ = j["host_card"] == "1";
             fresh_ms_ = j["fresh_ms"] == "1";
             canvas_ = j["canvas"] == "1";
             curves_ = j["curves"] == "1";
@@ -352,13 +353,15 @@ void Client::read_events()
             h.target = j["target"];
             h.into = j["into"];
             h.shown = j["shown"] == "1";
-            int *ints[] = {&h.x, &h.y, &h.src_x, &h.src_y};
-            unsigned *sizes[] = {&h.w, &h.h, &h.src_w, &h.src_h};
-            const char *const ik[] = {"x", "y", "src_x", "src_y"}, *const sk[] = {"w", "h", "src_w", "src_h"};
-            for (int i = 0; i < 4; i++) {
+            h.layout = j["layout"];
+            int *ints[] = {&h.x, &h.y, &h.src_x, &h.src_y, &h.card_x, &h.card_top, &h.card_bottom};
+            unsigned *sizes[] = {&h.w, &h.h, &h.src_w, &h.src_h, &h.card_w};
+            const char *const ik[] = {"x", "y", "src_x", "src_y", "card_x", "card_top", "card_bottom"},
+                       *const sk[] = {"w", "h", "src_w", "src_h", "card_w"};
+            for (int i = 0; i < 7; i++)
                 *ints[i] = (int)std::strtol(j[ik[i]].c_str(), nullptr, 10);
+            for (int i = 0; i < 5; i++)
                 *sizes[i] = (unsigned)std::strtoul(j[sk[i]].c_str(), nullptr, 10);
-            }
             if (h.into.empty())
                 hosts.erase(h.target);
             else
@@ -519,7 +522,8 @@ std::vector<std::pair<std::string, std::string>> Client::fields(const char *op, 
         {"visible", flag(lo.visible)},   {"exclusive", flag(lo.exclusive)},
         {"prewarm", flag(lo.prewarm)},   {"preload", flag(lo.preload)},
         {"contend", flag(lo.contend)},   {"guide_hold", flag(lo.guide_hold)},
-        {"yield", flag(lo.yield)},       {"opacity", num(lo.opacity)}};
+        {"yield", flag(lo.yield)},       {"remember", flag(lo.remember)},
+        {"opacity", num(lo.opacity)}};
     if (lo.w && lo.h) {
         kv.push_back({"w", num(lo.w)});
         kv.push_back({"h", num(lo.h)});
@@ -658,6 +662,8 @@ std::string Client::layer_json(uint32_t ref, const Layer &l) const
         kv.push_back({"dirty_threshold", num(l.vo.dirty_threshold)});
         kv.push_back({"settle_ms", num(l.vo.settle_ms)});
         kv.push_back({"pan_blocks", flag(l.vo.pan_blocks)});
+        if (l.vo.map_updates)
+            kv.push_back({"map_updates", "1"});
         kv.push_back({"stall_ms", num(l.vo.stall_ms)});
         if (l.vo.always_packed)   /* only when set: a layer without it is written exact */
             kv.push_back({"always_packed", "1"});
@@ -706,8 +712,7 @@ uint32_t Client::add(const Layer &l)
     queue_for(ref, layer_json(ref, l));
     if (shm_frames_ && l.kind == "video" && !held(ref))
         shm_due_.insert(ref);
-    if (fd_ >= 0)
-        write_out();
+    send_now();
     return ref;
 }
 
@@ -995,6 +1000,8 @@ std::string Client::host_json(const std::pair<std::string, std::string> &by, con
         {"y", num(h.y)},            {"w", num(h.w)}, {"h", num(h.h)},                  {"shown", flag(h.shown)}};
     if (h.hide)
         kv.push_back({"hide", "1"});
+    if (!h.layout.empty())
+        kv.push_back({"layout", json_quote(h.layout)});
     if (h.src_w && h.src_h)
         kv.insert(kv.end(), {{"src_x", num(h.src_x)}, {"src_y", num(h.src_y)}, {"src_w", num(h.src_w)},
                              {"src_h", num(h.src_h)}});
@@ -1002,6 +1009,10 @@ std::string Client::host_json(const std::pair<std::string, std::string> &by, con
         kv.insert(kv.end(), {{"edge_top", num(h.edge_top)}, {"edge_bottom", num(h.edge_bottom)},
                              {"edge_fade", num(h.edge_fade)}, {"edge_dim", num(h.edge_dim)},
                              {"edge_blur", num(h.edge_blur)}});
+    if (h.card_w)
+        kv.insert(kv.end(), {{"card_x", num(h.card_x)}, {"card_top", num(h.card_top)}, {"card_w", num(h.card_w)}});
+    if (h.card_w && h.card_bottom)
+        kv.push_back({"card_bottom", num(h.card_bottom)});
     return json_object(kv);
 }
 
@@ -1115,16 +1126,9 @@ void Client::camera(uint32_t ref, const MeshOptions &mo)
     auto it = layers_.find(ref);
     if (it == layers_.end() || it->second.kind != "mesh")
         return;
-    it->second.mo.fov = mo.fov;
-    it->second.mo.ortho_h = mo.ortho_h;
-    it->second.mo.near = mo.near;
-    it->second.mo.far = mo.far;
-    it->second.mo.cx = mo.cx;
-    it->second.mo.cy = mo.cy;
-    it->second.mo.cz = mo.cz;
-    it->second.mo.crx = mo.crx;
-    it->second.mo.cry = mo.cry;
-    it->second.mo.crz = mo.crz;
+    const bool ortho = it->second.mo.ortho;
+    it->second.mo = mo;
+    it->second.mo.ortho = ortho;
     std::vector<std::pair<std::string, std::string>> kv = {{"op", json_quote("set")}, {"ref", num(ref)}};
     mesh_fields(&kv, it->second.mo);
     queue_for(ref, json_object(kv));
@@ -1341,11 +1345,7 @@ uint32_t Client::value(const std::string &target, UniformType type, const std::v
     l.lo.target = target;
     l.w = (unsigned)v.size();
     l.value = m;
-    const uint32_t ref = next_ref_++;
-    layers_[ref] = l;
-    queue(l.value);
-    send_now();
-    return ref;
+    return add(l);
 }
 
 bool Client::set_value(uint32_t value, const std::vector<float> &v)
@@ -1386,8 +1386,7 @@ bool Client::link(uint32_t ref, const std::string &uniform, uint32_t value, uint
 void Client::request_status()
 {
     queue(json_object({{"op", json_quote("status")}}));
-    if (fd_ >= 0)
-        write_out();
+    send_now();
 }
 
 void Client::drop(uint32_t ref)
@@ -1681,8 +1680,7 @@ bool Client::pixels(uint32_t ref, const std::vector<FrameRect> &rects, const uin
         }
     }
     l.have = true;
-    if (fd_ >= 0)
-        write_out();
+    send_now();
     return true;
 }
 
@@ -1695,13 +1693,7 @@ bool Client::next_image(std::string *msg)
         if ((l.kind != "image" && l.kind != "asset") || (!l.whole && l.dirty.empty()) || held(kv.first))
             continue;
         std::vector<FrameRect> rects = l.whole ? std::vector<FrameRect>() : l.dirty;
-        size_t n = 0;
-        if (l.whole) {
-            n = l.image.size();
-        } else {
-            for (const FrameRect &r : rects)
-                n += (size_t)r.w * r.h * l.bpp;
-        }
+        const size_t n = l.whole ? l.image.size() : l.dirty_bytes;
         *msg = frame_head(kv.first, 0, rects, n);
         if (l.whole) {
             msg->append(reinterpret_cast<const char *>(l.image.data()), n);

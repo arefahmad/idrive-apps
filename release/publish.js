@@ -145,6 +145,11 @@ const targets = {
         listedUrl(entry) {
             return entry.artifact.url;
         },
+        /* The artifacts in the folder, as releases { tag: <id>@<version>, draft: false }. */
+        releases() {
+            return (fs.existsSync(WHERE) ? fs.readdirSync(WHERE) : []).map((n) => (/^(.+@\d+\.\d+\.\d+)\.tgz$/.exec(n) || [])[1])
+                .filter(Boolean).map((tag) => ({ tag, draft: false }));
+        },
         uploadArtifact(entry, file) {
             fs.mkdirSync(WHERE, { recursive: true });
             fs.copyFileSync(file, path.join(WHERE, entry.artifact.name));
@@ -162,6 +167,17 @@ const targets = {
     },
     github: {
         preflight: githubPreflight,
+        /* The newest status named context on a commit of the repository
+         * (GitHub's status object: state, description, ...), or null. */
+        commitStatus(sha, context) {
+            let statuses;
+            try {
+                statuses = JSON.parse(gh(['api', `repos/${WHERE}/commits/${sha}/statuses?per_page=100`]));
+            } catch (e) {
+                throw new Error(`cannot read the statuses of ${sha.slice(0, 12)} in ${WHERE}: ${String(e.stderr || e.message).trim()}`);
+            }
+            return statuses.find((st) => st.context === context) || null;
+        },
         fetchCatalogText() {
             const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-catalog-'));
             try {
@@ -174,6 +190,16 @@ const targets = {
                 throw new Error(`cannot read the published catalog from ${WHERE}: ${String(e.stderr).trim()}`);
             } finally {
                 fs.rmSync(dir, { recursive: true, force: true });
+            }
+        },
+        /* Every release of the repository, { tag, draft }: drafts too (a
+         * release whose tag was deleted is one). */
+        releases() {
+            try {
+                return gh(['api', '--paginate', `repos/${WHERE}/releases?per_page=100`, '--jq', '.[] | "\\(.tag_name) \\(.draft)"'])
+                    .split('\n').filter(Boolean).map((l) => ({ tag: l.split(' ')[0], draft: l.split(' ')[1] === 'true' }));
+            } catch (e) {
+                throw new Error(`cannot list the releases of ${WHERE}: ${String(e.stderr || e.message).trim()}`);
             }
         },
         /* A published entry's artifact url as this repository lists it
@@ -198,17 +224,16 @@ const targets = {
          * last one is the repository's Latest. */
         uploadArtifact(entry, file) {
             const tag = `${entry.id}@${entry.version}`;
-            const view = () => releaseOf(tag);
-            let release = view();
+            let release = releaseOf(tag);
             if (!release) {
                 const commit = cp.execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO, encoding: 'utf8' }).trim();
                 gh(['release', 'create', tag, file, '-R', WHERE, '--target', commit, '--latest',
                     '--title', `${entry.title} ${entry.version}`, '--notes', entry.description || tag]);
-                release = view();
+                release = releaseOf(tag);
             } else if (release.assets.length !== 1 || assetSha256(tag) !== entry.artifact.sha256) {
                 release.assets.forEach((a) => gh(['api', '-X', 'DELETE', `repos/${WHERE}/releases/assets/${a.id}`]));
                 gh(['release', 'upload', tag, file, '-R', WHERE]);
-                release = view();
+                release = releaseOf(tag);
             }
             const asset = release && release.assets.length === 1 && release.assets[0];
             if (!asset || asset.size !== entry.artifact.size) {
@@ -222,8 +247,7 @@ const targets = {
             gh(['release', 'upload', CATALOG_TAG, '-R', WHERE, '--clobber', file]);
         },
         uploadCatalog(catalogFile) {
-            catalogRelease();
-            gh(['release', 'upload', CATALOG_TAG, '-R', WHERE, '--clobber', catalogFile]);
+            targets.github.uploadCatalogAsset(catalogFile);
         }
     }
 };
@@ -242,6 +266,8 @@ module.exports = {
     published,
     preflight: (dryRun) => chosen().preflight(dryRun),
     listedUrl: (entry) => chosen().listedUrl(entry),
+    releases: () => chosen().releases(),
+    commitStatus: (sha, context) => chosen().commitStatus(sha, context),
     uploadArtifact: (entry, file) => chosen().uploadArtifact(entry, file),
     uploadCatalogAsset: (file) => chosen().uploadCatalogAsset(file),
     uploadCatalog: (catalogFile) => chosen().uploadCatalog(catalogFile)
