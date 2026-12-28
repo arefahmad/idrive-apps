@@ -112,6 +112,12 @@ MapFeed::MapFeed(const FeedConfig &cfg)
             return;
         }
         log_error("render: %s refused: %s", op.c_str(), reason.c_str());
+        if (op == "layer" && leaving_ && ref == layer_) {
+            /* no room for both: the one it leaves goes first, then again */
+            drop_leaving();
+            retry_ = true;
+            return;
+        }
         if (op == "layer") {
             refused_ = reason;
             /* the hosted layer refused: on the feed's own target (poll) */
@@ -417,14 +423,46 @@ void MapFeed::set_host(const cr::Host &h)
         sync_card();   /* the map stays as it is */
         return;
     }
-    host_unusable_ = remake_ = card_refused_ = false;
+    host_unusable_ = remake_ = retry_ = card_refused_ = false;
     part_ = OutputPart();   /* the next layer's, if any */
     if (!hosted())
         log_info("render: %s is not hosted any more: the map on its own target", cfg_.target.c_str());
     else
         log_info("render: %s hosted on %s at %ux%u+%d+%d%s", cfg_.target.c_str(), h.into.c_str(), h.w, h.h,
                  h.x, h.y, h.shown ? "" : ", hidden there: nothing sent");
+    /* To another target: the picture it leaves stays until the new one is
+     * there. Not while hidden, nor for a layer never shown. */
+    if (layer_ && client_.connected() && lo_.visible && layer_state_ == "shown" && host_.shown &&
+        lo_.target != drawn_target()) {
+        drop_leaving();
+        keep_newest();
+        leaving_ = layer_;
+        leaving_since_ms_ = arrived_ms_ = -1;
+        layer_ = 0;
+    }
     remake_layer();
+}
+
+void MapFeed::drop_leaving()
+{
+    if (leaving_)
+        client_.drop(leaving_);
+    leaving_ = 0;
+}
+
+void MapFeed::follow_leaving(int64_t now_ms)
+{
+    if (!leaving_)
+        return;
+    if (leaving_since_ms_ < 0)
+        leaving_since_ms_ = now_ms;
+    if (arrived_ms_ < 0 && layer_ && layer_state_ == "shown")
+        arrived_ms_ = now_ms;
+    if (!client_.connected() || !layer_ || now_ms - leaving_since_ms_ >= kHandoverMaxMs ||
+        (arrived_ms_ >= 0 && now_ms - arrived_ms_ >= kHandoverMs)) {
+        log_info("render: the map moved: %lld ms to be shown there", (long long)(arrived_ms_ < 0 ? -1 : arrived_ms_ - leaving_since_ms_));
+        drop_leaving();
+    }
 }
 
 MapRect MapFeed::shown_part() const
@@ -581,6 +619,10 @@ void MapFeed::poll(int64_t now_ms, short revents)
 {
     if (client_.fd() < 0 || (revents & (POLLIN | POLLOUT | POLLHUP | POLLERR)))
         client_.poll(now_ms);
+    if (retry_) {
+        retry_ = false;
+        remake_layer();
+    }
     if (remake_) {
         remake_ = false;
         log_warn("render: the hosted layer refused: the map on %s instead, until the host changes", cfg_.target.c_str());
@@ -608,6 +650,7 @@ void MapFeed::poll(int64_t now_ms, short revents)
         down_long_ = false;
     }
     show_when_sent();
+    follow_leaving(now_ms);
     sync_card();
     count_second(now_ms);
 }

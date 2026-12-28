@@ -510,8 +510,16 @@ static void hosting()
     r.pump(500, &f);
     cr::Host h = map_host();
     design.host(sc, h);
-    r.pump(2500, &f);
-    bool with = false;
+    /* the way there: at every moment a map with a picture on one of the two */
+    bool with = false, always = true, both = false;
+    for (int i = 0; i < 100; i++) {
+        r.pump(25, &f);
+        bool w0 = false, w1 = false;
+        const bool own = r.drawing("map", f, &w0) && w0, there = r.drawing("panel", crop_of(f, 264, 40, 560, 400), &w1) && w1;
+        always = always && (own || there);
+        both = both || (own && there);
+    }
+    ok("the way to the host: the picture it leaves stays until the new one is drawn", always && both);
     const int map_i = r.svc->slots().index("map");
     ok("hosted: the map in the panel's scene over the file, its frames the host's 560x400 part, the map's slot released",
        r.st().state == "showing" && r.st().target == "panel" && r.st().hosted && r.drawing("panel", crop_of(f, 264, 40, 560, 400), &with) &&

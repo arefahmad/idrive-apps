@@ -379,6 +379,7 @@ private:
     cr::Client client_;
     cr::Host host_;   /* the feed's target's host, from the renderer's events */
     bool host_unusable_ = false;
+    bool retry_ = false;           /* refused while the layer it left was still there: made again */
     bool remake_ = false;          /* the renderer refused the hosted layer: make it again, unhosted */
     /* The host's place cannot be drawn (why): the layer on the feed's own
      * target instead, until the host changes. */
@@ -387,6 +388,14 @@ private:
      * while connected, else at the next connection (on_ready). */
     void remake_layer();
     uint32_t layer_ = 0;
+    /* The map moving to another target (a host's, or back to its own): the
+     * layer it leaves keeps its last picture up until the new one's is on
+     * the display (kHandoverMs after it is shown), at most kHandoverMaxMs. */
+    static const int64_t kHandoverMs = 600, kHandoverMaxMs = 2500;
+    uint32_t leaving_ = 0;
+    int64_t leaving_since_ms_ = -1, arrived_ms_ = -1;
+    void drop_leaving();
+    void follow_leaving(int64_t now_ms);
     cr::LayerOptions lo_;   /* the layer's options as last sent */
     /* the turn card as set, its layer (0: none) and its options as last sent */
     std::vector<uint8_t> card_px_;

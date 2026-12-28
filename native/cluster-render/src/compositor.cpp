@@ -2549,7 +2549,10 @@ VideoEdge Compositor::edge_for(int ti, const Entry &e) const
 VideoWindow Compositor::window_for(int ti, const Entry &e) const
 {
     const LayerHost *lh = layer_hosts_.empty() ? nullptr : layer_host_of(ti, e);
-    return lh ? lh->host.window : VideoWindow();
+    if (lh)
+        return lh->host.window;
+    /* its host gone: as it was, until its producer takes it off */
+    return e.layer->params.hosted.empty() ? VideoWindow() : static_cast<const VideoLayer &>(*e.layer).window();
 }
 
 void Compositor::fade(int ti, Target &t, int64_t now_ms)
