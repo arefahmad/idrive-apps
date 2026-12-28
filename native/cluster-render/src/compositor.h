@@ -245,6 +245,7 @@ struct Host {
      * from layers", hide). */
     bool hide = false;
     VideoEdge edge;
+    VideoWindow window;   /* the outline the picture is seen through (PROTOCOL.md "The host's window") */
     /* The hosting app's name for the picture it wants in the rect, carried
      * to every client in the host event and never interpreted here
      * (PROTOCOL.md "host", layout); empty: none. */
@@ -987,9 +988,14 @@ private:
     std::map<uint32_t, FontEntry> fonts_;
     int edge_fx_[3] = {};   /* atlas, direct blocks, indexed blocks */
     bool edge_tried_ = false;
+    int window_fx_[3] = {};   /* as edge_fx_ */
+    bool window_tried_ = false;
     bool edge_effects();
     /* The edge of the host whose rect holds e's video on target ti, or none. */
     VideoEdge edge_for(int ti, const Entry &e) const;
+    /* The window of the live host from layers this video is drawn for. */
+    VideoWindow window_for(int ti, const Entry &e) const;
+    bool window_effects();
     int cut_fx_ = 0;   /* the cut-outs' quads (cutout()), compiled at the first */
     /* The target's cut-outs to its scene; false where it refused them. */
     bool apply_cuts(Target &t);

@@ -916,6 +916,35 @@ videos only, and not for videos the target draws through one composite.
 Send them only to a service whose hello has `host_edge` 1 (an older one
 ignores them, and draws no edge).
 
+### The host's window
+
+A host from layers may show the picture through a soft-edged outline that
+opens and closes, the picture growing with it: a map that spreads from the
+middle of the cluster to its gauges, for example. The display plays the
+move itself: nothing of the picture is sent for it, and the producer never
+hears of it (the `host` event does not carry it, and does not go out again
+when only the window moves).
+
+| Field | |
+|---|---|
+| `win_closed`, `win_open` | the outline closed and open: `x,y x,y ...`, 3 to 32 points in the pixels of `into` |
+| `win_soft` | the edge fades over this many pixels either side of the outline (0-64) |
+| `win_x`, `win_y`, `win_w`, `win_h` | where the whole picture lies while the window is closed; open, it fills the host's rect (none: the rect both ways) |
+| `opened` | 1: open; 0 (default): closed |
+| `win_ms` | how long all the way from one to the other takes (0-5000; 0: at once) |
+
+`host` sent again with the same fields and another `opened` moves it from
+wherever it is, a move turned round part of the way taking its share of
+`win_ms`. Any other change of the window is taken at once. Between the two
+outlines the edge lies where the distances from both, mixed, are 0. The
+service makes the outlines into one small texture (a texel every 8 px). A
+host has a window or an edge, not both, and a scene's host has none.
+Nothing under the picture counts as covered while it has one. On a target
+drawn through one composite, or where the display refuses the window's
+shaders, the picture fills the host's rect: a client that must not cover
+what is around the outline asks for one video there, as any host has.
+Send it only to a service whose hello has `host_window` 1.
+
 ### The host's layout
 
 A host may name the picture it wants of the hosted producer in its rect:

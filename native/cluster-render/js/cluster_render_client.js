@@ -340,6 +340,7 @@ class ClusterRender extends EventEmitter {
             this.backend = ev.backend;
             this.targets = ev.targets;
             this.hostEdge = ev.host_edge === 1;   /* takes a host's edge_* */
+            this.hostWindow = ev.host_window === 1;   /* takes a host's window */
             this.preload = ev.preload === 1;      /* knows a layer's preload */
             this.othersFps = ev.others_fps === 1;   /* knows a layer's others_fps */
             this.renderState = ev.render_state === 1;   /* takes blend factors, depth_func, color_mask */
@@ -816,6 +817,12 @@ class ClusterRender extends EventEmitter {
         }
         if (opts.edge_top || opts.edge_bottom)
             ['edge_top', 'edge_bottom', 'edge_fade', 'edge_dim', 'edge_blur'].forEach((k) => { m[k] = opts[k] || 0; });
+        /* window: { closed, open: [[x, y], ...], from: { x, y, w, h }, soft, ms, opened } (PROTOCOL.md "The host's window") */
+        if (opts.window) {
+            const w = opts.window, line = (p) => p.map((q) => q[0] + ',' + q[1]).join(' ');
+            Object.assign(m, { win_closed: line(w.closed), win_open: line(w.open), win_soft: w.soft || 0, win_ms: w.ms || 0, opened: flag(w.opened) });
+            if (w.from) Object.assign(m, { win_x: w.from.x, win_y: w.from.y, win_w: w.from.w, win_h: w.from.h });
+        }
         if (opts.card_w) {
             ['card_x', 'card_top', 'card_w'].forEach((k) => { m[k] = opts[k] || 0; });
             if (opts.card_bottom) m.card_bottom = opts.card_bottom;

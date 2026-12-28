@@ -4,6 +4,7 @@
 
 #include <algorithm>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -301,7 +302,7 @@ void VideoLayer::hide(const uint8_t *tiles)
 void VideoLayer::occluded(const Coverage &cov, const Shown &s)
 {
     shown_drawn_ = g_ && s.drawn;
-    if (!shown_drawn_ || cov.empty() || s.turned || no_hide_ || p_.always_packed) {
+    if (!shown_drawn_ || cov.empty() || s.turned || no_hide_ || p_.always_packed || windowed()) {
         hiding_ = false;
         return;
     }
@@ -311,7 +312,8 @@ void VideoLayer::occluded(const Coverage &cov, const Shown &s)
 void VideoLayer::occlude(Coverage *cov, const Shown &s)
 {
     /* Drawn at u_opacity, 0 until its first frame is written. */
-    if (g_ && s.drawn && opaque_ && s.opacity * s.fade >= 1.0f && !s.turned)
+    /* Through a window it covers nothing for sure. */
+    if (g_ && s.drawn && opaque_ && s.opacity * s.fade >= 1.0f && !s.turned && !windowed())
         cov->add(box_of(s.rect));
 }
 
@@ -399,6 +401,9 @@ bool VideoLayer::attach(Graph *g, int64_t now_ms, std::string *err)
     refine_due_ms_ = -1;
     drawn_ = false;
 
+    now_ms_ = now_ms;
+    if (window_.on())
+        make_window_buffer();
     bool good = true;
     if (!p_.always_packed) {
         atlas_buf_ = g->buffer(TexFormat::R8, p_.w, atlas_h_, Sampling::Bilinear);
@@ -453,27 +458,127 @@ bool VideoLayer::ensure_block_resources()
 bool VideoLayer::make_atlas_quads(Graph *g)
 {
     const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;
-    atlas_quad_ = g->quad(atlas_effect_, drawn_params().rect);
+    atlas_quad_ = g->quad(windowed() ? window_fx_[0] : atlas_effect_, drawn_params().rect);
     return atlas_quad_ && g->turn(atlas_quad_, drawn_params().turn()) && g->texture(atlas_quad_, "u_image", atlas_buf_) &&
            g->uniform(atlas_quad_, "u_size", size, 2) && g->uniform(atlas_quad_, "u_opacity", &zero, 1) &&
-           g->show(atlas_quad_, false) && g->order(atlas_quad_, order_);
+           g->show(atlas_quad_, false) && g->order(atlas_quad_, order_) && dress(atlas_quad_, 0);
 }
 
 bool VideoLayer::make_block_quads(Graph *g)
 {
     const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;
-    block_quad_ = g->quad(block_effect_, drawn_params().rect);
+    block_quad_ = g->quad(windowed() ? window_fx_[1] : block_effect_, drawn_params().rect);
     return block_quad_ && g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&
            (!dictionary_ || g->uniform(block_quad_, "u_indexed", &zero, 1)) &&
            g->uniform(block_quad_, "u_size", size, 2) && g->uniform(block_quad_, "u_opacity", &zero, 1) &&
-           g->show(block_quad_, false) && g->order(block_quad_, order_ + 1);
+           g->show(block_quad_, false) && g->order(block_quad_, order_ + 1) && dress(block_quad_, 1);
 }
 
 void VideoLayer::drop_quads()
 {
     if (atlas_quad_) g_->drop_quad(atlas_quad_);
     if (block_quad_) g_->drop_quad(block_quad_);
+    window_anim_[0] = window_anim_[1] = 0;   /* gone with their quads */
     drop_edge_quads();
+}
+
+bool VideoLayer::make_window_buffer()
+{
+    if (window_buf_) {
+        g_->drop_buffer(window_buf_);
+        window_buf_ = 0;
+    }
+    if (!window_.on() || !window_fx_[0] || !window_fx_[1])
+        return false;
+    uint32_t w = 0, h = 0;
+    window_at_ = drawn_params().rect;
+    const std::vector<uint8_t> px = window_texture(window_, window_at_, &w, &h, &window_range_);
+    window_buf_ = g_->buffer(TexFormat::RGBA8, w, h, Sampling::Bilinear);
+    if (window_buf_ && !g_->write(window_buf_, 0, 0, w, h, px.data())) {
+        g_->drop_buffer(window_buf_);
+        window_buf_ = 0;
+    }
+    return window_buf_ != 0;
+}
+
+bool VideoLayer::dress(int quad, int k)
+{
+    if (!windowed())
+        return true;
+    /* window_.from is the place of the host's rect; this quad's, in its own 0..1 */
+    const Rect &r = window_at_, &h = window_.rect, &f = window_.from;
+    const float sx = (float)f.w / (float)h.w, sy = (float)f.h / (float)h.h;
+    const float from[4] = {((float)f.x + (float)(r.x - h.x) * sx - (float)r.x) / (float)r.w,
+                           ((float)f.y + (float)(r.y - h.y) * sy - (float)r.y) / (float)r.h, sx, sy};
+    const float soft[2] = {std::max(0.5f, (float)window_.soft), window_range_ / 127.0f};
+    const float at = move_.at(now_ms_);
+    if (!(g_->texture(quad, "u_window", window_buf_) && g_->uniform(quad, "u_from", from, 4) &&
+          g_->uniform(quad, "u_soft", soft, 2) && g_->uniform(quad, "u_open", &at, 1)))
+        return false;
+    window_anim_[k] = move_.moving(now_ms_) ? g_->animate(quad, move_.keys(now_ms_)) : 0;
+    return true;
+}
+
+/* Both quads, whichever is shown: the packed one takes over mid-way as it
+ * likes. A renderer that refuses the animation shows the end at once. */
+void VideoLayer::move_window()
+{
+    const int quad[2] = {atlas_quad_, block_quad_};
+    for (int k = 0; k < 2; k++) {
+        if (!quad[k])
+            continue;
+        const Animation a = move_.keys(now_ms_);
+        window_anim_[k] = window_anim_[k] ? g_->replace(window_anim_[k], quad[k], a) : g_->animate(quad[k], a);
+        if (!window_anim_[k])
+            g_->uniform(quad[k], "u_open", &move_.to, 1);
+    }
+}
+
+void VideoLayer::remake_quads()
+{
+    const bool blocks = block_quad_ != 0;
+    drop_quads();
+    atlas_quad_ = block_quad_ = 0;
+    if (!p_.always_packed)
+        make_atlas_quads(g_);
+    if (blocks && make_block_quads(g_))
+        bank_quads(block_buf_[block_bank_]);
+    make_edge_quads();
+    show_quads(blocks_shown_);
+    set_opacity();
+}
+
+bool VideoLayer::set_window(const VideoWindow &w, int atlas_effect, int block_effect, int64_t now_ms)
+{
+    now_ms_ = now_ms;
+    const bool same = w.on() == window_.on() && (!w.on() || (w.same_shape(window_) && atlas_effect == window_fx_[0] &&
+                                                            block_effect == window_fx_[1]));
+    if (same && w.is_open == window_.is_open)
+        return false;
+    const float to = w.is_open ? 1.0f : 0.0f;
+    if (w.on() && window_.on() && w.is_open != window_.is_open) {
+        const float at = move_.at(now_ms);
+        move_.from = at;
+        move_.to = to;
+        move_.start_ms = now_ms;
+        move_.ms = (uint32_t)((float)w.ms * std::fabs(to - at) + 0.5f);   /* turned round half way: half the time */
+    } else if (!window_.on() || !w.on()) {
+        move_ = WindowMove();
+        move_.from = move_.to = to;
+    }
+    window_ = w;
+    window_fx_[0] = atlas_effect;
+    window_fx_[1] = block_effect;
+    if (!g_)
+        return true;
+    if (same) {
+        if (windowed())
+            move_window();
+        return true;
+    }
+    make_window_buffer();
+    remake_quads();
+    return true;
 }
 
 bool VideoLayer::set_edge(const VideoEdge &e, int atlas_effect, int block_effect)
@@ -541,6 +646,7 @@ void VideoLayer::drop_objects()
     if (!g_)
         return;
     drop_quads();
+    if (window_buf_) g_->drop_buffer(window_buf_);
     if (atlas_buf_) g_->drop_buffer(atlas_buf_);
     for (int k = 0; k < 2; k++)
         if (block_buf_[k]) g_->drop_buffer(block_buf_[k]);
@@ -562,6 +668,7 @@ void VideoLayer::detach(bool drop)
     g_ = nullptr;
     hiding_ = shown_drawn_ = forced_write_ = false;
     atlas_buf_ = atlas_quad_ = block_quad_ = 0;
+    window_buf_ = window_anim_[0] = window_anim_[1] = 0;
     edge_quad_[0][0] = edge_quad_[0][1] = edge_quad_[1][0] = edge_quad_[1][1] = 0;
     block_buf_[0] = block_buf_[1] = 0;
     blocks_shown_ = parked_ = false;
@@ -644,6 +751,10 @@ void VideoLayer::place()
     if (block_quad_) {
         g_->place(block_quad_, drawn_params().rect);
         g_->turn(block_quad_, drawn_params().turn());
+    }
+    if (window_.on() && drawn_params().rect != window_at_) {
+        make_window_buffer();
+        remake_quads();
     }
     if (edge_.on() && drawn_params().rect != edge_at_) {   /* the edge's quads and blur follow the rect */
         drop_edge_quads();

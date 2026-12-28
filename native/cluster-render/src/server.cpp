@@ -1329,6 +1329,7 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
                                  {"repeat", "1"},
                                  {"always_packed", "1"},
                                  {"host_edge", "1"},
+                                 {"host_window", "1"},
                                  {"preload", "1"},
                                  {"others_fps", "1"},
                                  {"render_state", "1"},
@@ -1971,6 +1972,39 @@ void Server::op_host(Client &c, uint32_t ref, const cr::Json &j)
         refuse("card_x, card_top, card_w go together, card_bottom only with them (none: no turn card)");
         return;
     }
+    /* the outline the picture is seen through (PROTOCOL.md "The host's window") */
+    VideoWindow win;
+    if (j.count("win_closed") || j.count("win_open")) {
+        static const char *const win_keys[] = {"win_soft", "win_ms", "win_x", "win_y", "win_w", "win_h", "opened"};
+        const double win_max[] = {(double)VideoWindow::kMaxSoft, (double)VideoWindow::kMaxMs, 65535, 65535, 65535, 65535, 1};
+        double wv[7] = {0, 0, v[0], v[1], v[2], v[3], 0};
+        for (size_t i = 0; i < 7; i++)
+            if (!num(j, win_keys[i], 0, win_max[i], &wv[i], &err)) {
+                refuse(err);
+                return;
+            }
+        if (!from_layers) {
+            refuse("a window is a host from layers' (into)");
+            return;
+        }
+        if (ev[0] || ev[1]) {
+            refuse("a host has an edge or a window, not both");
+            return;
+        }
+        if (!parse_outline(str(j, "win_closed"), &win.closed, &err) || !parse_outline(str(j, "win_open"), &win.open, &err)) {
+            refuse(err);
+            return;
+        }
+        if (wv[4] < 1 || wv[5] < 1) {
+            refuse("win_w, win_h: at least 1");
+            return;
+        }
+        win.soft = (uint32_t)wv[0];
+        win.ms = (uint32_t)wv[1];
+        win.from = Rect{(int32_t)wv[2], (int32_t)wv[3], (uint32_t)wv[4], (uint32_t)wv[5]};
+        win.rect = Rect{(int32_t)v[0], (int32_t)v[1], (uint32_t)v[2], (uint32_t)v[3]};
+        win.is_open = wv[6] != 0;
+    }
     /* the hosting app's name for the picture it wants there, only carried
      * (PROTOCOL.md "host", layout) */
     const std::string layout = str(j, "layout");
@@ -1989,6 +2023,7 @@ void Server::op_host(Client &c, uint32_t ref, const cr::Json &j)
     h.edge.fade = (uint32_t)ev[2];
     h.edge.dim = (uint32_t)ev[3];
     h.edge.blur = (uint32_t)ev[4];
+    h.window = win;
     h.card.x = (int32_t)cv[0];
     h.card.top = (int32_t)cv[1];
     h.card.w = (uint32_t)cv[2];

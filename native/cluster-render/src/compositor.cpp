@@ -136,6 +136,8 @@ Compositor::~Compositor()
     if (sdf_fx_) gpu_->drop_effect(sdf_fx_);
     for (int fx : edge_fx_)
         if (fx) gpu_->drop_effect(fx);
+    for (int fx : window_fx_)
+        if (fx) gpu_->drop_effect(fx);
     if (cut_fx_) gpu_->drop_effect(cut_fx_);
 }
 
@@ -185,6 +187,27 @@ bool Compositor::edge_effects()
             log_warn("compositor: no edges for hosts' packed videos: %s", why.c_str());
     }
     return edge_fx_[0] != 0;
+}
+
+/* Compiled at the first window a host asks for; one refused, the service
+ * draws none: the picture then fills its rect. */
+bool Compositor::window_effects()
+{
+    if (!window_tried_) {
+        window_tried_ = true;
+        std::string why;
+        bool good = (window_fx_[0] = gpu_->effect(kQuadVertexShader, window_shader(crk::kAtlasFragmentShader).c_str(), &why)) != 0;
+        good = good && (window_fx_[1] = gpu_->effect(kQuadVertexShader, window_shader(crk::kBlockFragmentShader).c_str(), &why)) != 0;
+        good = good && (!map_fx_ || (window_fx_[2] = gpu_->effect(kQuadVertexShader, window_shader(crk::map_block_shader()).c_str(), &why)) != 0);
+        if (!good) {
+            log_warn("compositor: no windows for hosts: %s", why.c_str());
+            for (int &fx : window_fx_) {
+                if (fx) gpu_->drop_effect(fx);
+                fx = 0;
+            }
+        }
+    }
+    return window_fx_[0] != 0;
 }
 
 uint32_t Compositor::admit(uint64_t owner, int target, int64_t pixel_bytes, std::string *err)
@@ -2429,6 +2452,13 @@ void Compositor::arrange(int64_t now_ms)
                     t.dirty = true;
                     mark(e, t.arr.order[pos], t);
                 }
+                VideoWindow win = window_for((int)ti, e);
+                if (win.on() && (!window_effects() || (video->dictionary() && !window_fx_[2])))
+                    win = VideoWindow();
+                if (video->set_window(win, window_fx_[0], window_fx_[video->dictionary() ? 2 : 1], now_ms)) {
+                    t.dirty = true;
+                    mark(e, t.arr.order[pos], t);
+                }
             }
         }
         if (t.composite && t.composite->arranged())
@@ -2514,6 +2544,12 @@ VideoEdge Compositor::edge_for(int ti, const Entry &e) const
     }
     const LayerHost *lh = layer_hosts_.empty() ? nullptr : layer_host_of(ti, e);
     return lh && lh->host.edge.on() ? clamped(lh->host.edge) : VideoEdge();
+}
+
+VideoWindow Compositor::window_for(int ti, const Entry &e) const
+{
+    const LayerHost *lh = layer_hosts_.empty() ? nullptr : layer_host_of(ti, e);
+    return lh ? lh->host.window : VideoWindow();
 }
 
 void Compositor::fade(int ti, Target &t, int64_t now_ms)

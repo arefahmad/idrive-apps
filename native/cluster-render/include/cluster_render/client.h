@@ -285,6 +285,14 @@ struct Host {
      * has no host_card (takes_host_card()) ignores it. */
     int card_x = 0, card_top = 0, card_bottom = 0;
     unsigned card_w = 0;
+    /* a host with into: the outline the picture is seen through, closed and
+     * open as "x,y x,y ..." (sent when both are set; the event never carries
+     * it). win_x.. is the whole picture's place while it is closed (win_w 0:
+     * the host's rect). Only to a service whose hello has host_window. */
+    std::string win_closed, win_open;
+    int win_x = 0, win_y = 0;
+    unsigned win_w = 0, win_h = 0, win_soft = 0, win_ms = 0;
+    bool opened = false;
     bool operator==(const Host &o) const
     {
         return target == o.target && into == o.into && x == o.x && y == o.y && w == o.w && h == o.h &&
@@ -292,7 +300,9 @@ struct Host {
                hide == o.hide && layout == o.layout &&
                edge_top == o.edge_top && edge_bottom == o.edge_bottom && edge_fade == o.edge_fade &&
                edge_dim == o.edge_dim && edge_blur == o.edge_blur && card_x == o.card_x && card_top == o.card_top &&
-               card_bottom == o.card_bottom && card_w == o.card_w;
+               card_bottom == o.card_bottom && card_w == o.card_w && win_closed == o.win_closed &&
+               win_open == o.win_open && win_x == o.win_x && win_y == o.win_y && win_w == o.win_w &&
+               win_h == o.win_h && win_soft == o.win_soft && win_ms == o.win_ms && opened == o.opened;
     }
     bool operator!=(const Host &o) const { return !(*this == o); }
 };

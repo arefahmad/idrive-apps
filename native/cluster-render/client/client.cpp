@@ -1009,6 +1009,13 @@ std::string Client::host_json(const std::pair<std::string, std::string> &by, con
         kv.insert(kv.end(), {{"edge_top", num(h.edge_top)}, {"edge_bottom", num(h.edge_bottom)},
                              {"edge_fade", num(h.edge_fade)}, {"edge_dim", num(h.edge_dim)},
                              {"edge_blur", num(h.edge_blur)}});
+    if (!h.win_closed.empty() && !h.win_open.empty()) {
+        kv.insert(kv.end(), {{"win_closed", json_quote(h.win_closed)}, {"win_open", json_quote(h.win_open)},
+                             {"win_soft", num(h.win_soft)}, {"win_ms", num(h.win_ms)}, {"opened", flag(h.opened)}});
+        if (h.win_w && h.win_h)
+            kv.insert(kv.end(), {{"win_x", num(h.win_x)}, {"win_y", num(h.win_y)}, {"win_w", num(h.win_w)},
+                                 {"win_h", num(h.win_h)}});
+    }
     if (h.card_w)
         kv.insert(kv.end(), {{"card_x", num(h.card_x)}, {"card_top", num(h.card_top)}, {"card_w", num(h.card_w)}});
     if (h.card_w && h.card_bottom)

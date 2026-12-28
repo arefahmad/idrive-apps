@@ -3503,6 +3503,136 @@ static void hosting_from_layers()
        !b.hosts.count("map") && told.back().into.empty());
 }
 
+/* PROTOCOL.md "The host's window": the hosted video drawn through an outline
+ * that the renderer opens and closes, nothing sent to the producer for it. */
+static void host_window()
+{
+    Rig r;
+    cr::Client a("theme", r.path), b("producer", r.path);
+    Events ea, eb;
+    ea.wire(a);
+    eb.wire(b);
+    int told = 0;
+    b.on_host = [&told](const cr::Host &) { told++; };
+    r.clients = {&a, &b};
+    r.pump(50);
+    const cr::EffectOptions fx{"#version 100\nvoid main(){gl_FragColor=vec4(0.0);}", "", 0};
+    a.effect(lo_at("panel", Rect{0, 0, 1920, 720}, "content"), fx);
+    cr::Host h;
+    h.into = "panel";
+    h.target = "map";
+    h.x = 200; h.y = 120; h.w = 1500; h.h = 600;
+    h.src_x = 0; h.src_y = 0; h.src_w = 1088; h.src_h = 436;
+    h.win_closed = "500,200 1400,200 1400,600 500,600";
+    h.win_open = "300,150 1600,150 1600,620 300,620";
+    h.win_x = 416; h.win_y = 120; h.win_w = 1088; h.win_h = 436;
+    h.win_soft = 16;
+    h.win_ms = 720;
+    a.host(h);
+    cr::LayerOptions vl = lo_at("panel", Rect{200, 120, 1500, 600}, "content");
+    vl.hosted = "map";
+    const uint32_t video = b.video(vl, cr::VideoOptions());
+    const std::vector<uint8_t> f1 = atlas(1);
+    b.frame(video, f1.data(), f1.size(), 1);
+    r.pump(1500);
+    FakeGraph *g = r.gpu.graph("panel");
+    auto quad = [&]() {
+        for (int q : g->visible())
+            if (g->shown.quads.at(q).uniforms.count("u_open"))
+                return q;
+        return 0;
+    };
+    const int q0 = quad();
+    ok("window: the hosted video drawn through it, closed", q0 && eb.layer[video] == "shown" &&
+           g->shown.quads.at(q0).uniforms["u_open"] == std::vector<float>({0}) &&
+           g->shown.quads.at(q0).uniforms["u_soft"][0] == 16);
+    const std::vector<float> from = q0 ? g->shown.quads.at(q0).uniforms["u_from"] : std::vector<float>(4);
+    ok("window: closed, the picture lies where win_x.. says, in the quad's own 0..1",
+       std::fabs(from[0] - 216.f / 1500) < 1e-5f && from[1] == 0 && std::fabs(from[2] - 1088.f / 1500) < 1e-5f &&
+           std::fabs(from[3] - 436.f / 600) < 1e-5f);
+    auto playing = [&]() -> const FakeAnimation * {
+        for (const auto &kv : g->shown.animations)
+            if (kv.second.a.uniform == "u_open" && kv.second.node == quad())
+                return &kv.second;
+        return nullptr;
+    };
+    ok("window: nothing plays while it stays", !playing());
+
+    const int told0 = told;
+    const uint64_t written0 = g->writes;
+    h.opened = true;
+    a.host(h);
+    r.pump(60);
+    const FakeAnimation *an = playing();
+    ok("window: opened by one message: the renderer plays 0 to 1 over 720 ms", an && an->a.v.front() == 0 &&
+           an->a.v.back() == 1 && an->a.t.back() == 720 && !an->a.loop && an->a.t.size() > 30);
+    bool rising = an != nullptr;
+    for (size_t i = 1; an && i < an->a.v.size(); i++)
+        rising = rising && an->a.v[i] >= an->a.v[i - 1] && an->a.t[i] > an->a.t[i - 1] && an->a.v[i] - an->a.v[i - 1] < 0.08f;
+    ok("window: it never goes back and never jumps", rising);
+    ok("window: the producer hears nothing, nothing of the picture is written, the same quad", told == told0 &&
+           g->writes == written0 && quad() == q0);
+
+    /* turned round part of the way: on from there, in its share of the time */
+    r.pump(260);
+    h.opened = false;
+    a.host(h);
+    r.pump(40);
+    an = playing();
+    ok("window: closed while it opens: from where it is, not from the end", an && an->a.v.front() > 0.1f &&
+           an->a.v.front() < 0.95f && an->a.v.back() == 0 && an->a.t.back() < 720);
+    r.pump(1000);
+    h.opened = true;
+    a.host(h);
+    r.pump(1000);
+    an = playing();
+    ok("window: opened again, it holds open", an && an->a.v.back() == 1);
+
+    /* the scene made again: open at once */
+    r.svc.reset();
+    r.pump(100);
+    r.start();
+    r.pump(1000);
+    b.frame(video, f1.data(), f1.size(), 2);
+    r.pump(1500);
+    g = r.gpu.graph("panel");
+    const int q1 = quad();
+    ok("window: after a restart open, not opening again", q1 && g->shown.quads.at(q1).uniforms["u_open"] == std::vector<float>({1}) &&
+           !playing());
+
+    /* refusals, and without one the video as ever */
+    ea.errors.clear();
+    cr::Host bad = h;
+    bad.win_open = "1,2 3,4";
+    a.host(bad);
+    r.pump(100);
+    ok("window: too few points refused", has(ea.errors, "host: an outline has 3 to 32 points"));
+    bad = h;
+    bad.edge_top = 5;
+    a.host(bad);
+    r.pump(100);
+    ok("window: not with an edge", has(ea.errors, "host: a host has an edge or a window, not both"));
+    h.win_closed.clear();
+    a.host(h);
+    r.pump(300);
+    ok("window: hosted without one: the video fills the rect", !quad() && eb.layer[video] == "shown");
+
+    /* the ease and the texture themselves */
+    ok("window: the ease runs 0 to 1", window_ease(0, true) == 0 && window_ease(1, true) == 1 && window_ease(0, false) == 0 &&
+           window_ease(1, false) == 1);
+    VideoWindow w;
+    std::string err;
+    parse_outline("100,100 300,100 300,200 100,200", &w.closed, &err);
+    parse_outline("50,50 350,50 350,250 50,250", &w.open, &err);
+    uint32_t tw = 0, th = 0;
+    float range = 0;
+    const std::vector<uint8_t> px = window_texture(w, Rect{0, 0, 400, 304}, &tw, &th, &range);
+    auto at = [&](uint32_t x, uint32_t y, int c) { return ((float)px[(y / 8 * tw + x / 8) * 4 + c] - 128) * range / 127; };
+    ok("window: the shapes' distances, inside positive", tw == 50 && th == 38 && std::fabs(at(200, 148, 0) - 48) < 1.5f &&
+           at(200, 148, 1) >= range - 1.5f && range > 70 && range < 72 &&   /* as far as it tells */
+            std::fabs(at(76, 148, 0) + 24) < 1.5f && std::fabs(at(76, 148, 1) - 26) < 1.5f);
+}
+
 /* Hosts from layers with a third target, hud: two hosted targets, each with
  * its producer's marked video, into one target, each video by its own
  * host's anchor (the second restack finds its anchor after the first moved
@@ -5639,6 +5769,7 @@ int main()
     scene_sequence_ticks();
     layers_and_hosting();
     hosting_from_layers();
+    host_window();
     hosting_from_layers_more();
     holding_into();
     preload();

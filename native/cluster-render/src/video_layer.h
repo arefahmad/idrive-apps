@@ -64,6 +64,7 @@
 #include "map_upload.h"
 #include "occlusion.h"
 #include "stage_times.h"
+#include "video_window.h"
 
 namespace crs {
 
@@ -171,6 +172,12 @@ public:
      * when it changed. A turned layer's edge is drawn unturned. */
     bool set_edge(const VideoEdge &e, int atlas_effect, int block_effect);
     const VideoEdge &edge() const { return edge_; }
+    /* Its window (none by default): the picture drawn by these effects
+     * (window_shader) instead of its own, through the shape, moved by the
+     * renderer when only w.is_open changes, on from wherever it is. True
+     * when it changed. A composite has none. Refused resources: none. */
+    bool set_window(const VideoWindow &w, int atlas_effect, int block_effect, int64_t now_ms);
+    const VideoWindow &window() const { return window_; }
     static const uint32_t kEdgeInset = 2;
 
     /* The atlas tiles (row by row, planner's) the next flush shows wholly
@@ -311,6 +318,21 @@ private:
     int edge_fx_[2] = {0, 0};
     int edge_quad_[2][2] = {{0, 0}, {0, 0}};   /* [atlas, blocks][top, bottom] */
     Rect edge_at_;                               /* the rect they were made for */
+    VideoWindow window_;
+    WindowMove move_;
+    int window_fx_[2] = {0, 0};
+    int window_buf_ = 0;
+    float window_range_ = 0;
+    int window_anim_[2] = {0, 0};    /* [atlas, blocks] */
+    Rect window_at_;                 /* the rect its shapes were drawn for */
+    int64_t now_ms_ = 0;
+    bool windowed() const { return window_.on() && window_buf_; }
+    bool make_window_buffer();
+    /* The quad's window uniforms, and where it is now. */
+    bool dress(int quad, int k);
+    void move_window();
+    /* The picture's quads made again (other effects or shapes). */
+    void remake_quads();
     void make_edge_quads();
     void drop_edge_quads();
     /* parked_: a failed exact write left the atlas unlike any frame; the
