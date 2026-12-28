@@ -391,7 +391,7 @@ private:
     /* The map moving to another target (a host's, or back to its own): the
      * layer it leaves keeps its last picture up until the new one's is on
      * the display (kHandoverMs after it is shown), at most kHandoverMaxMs. */
-    static const int64_t kHandoverMs = 600, kHandoverMaxMs = 2500;
+    static const int64_t kHandoverMs = 600, kHandoverMaxMs = 4000;
     uint32_t leaving_ = 0;
     int64_t leaving_since_ms_ = -1, arrived_ms_ = -1;
     void drop_leaving();

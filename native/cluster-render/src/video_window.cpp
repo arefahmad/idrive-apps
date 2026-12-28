@@ -59,8 +59,9 @@ float outline_distance(const std::vector<float> &p, float x, float y)
 
 std::vector<uint8_t> window_texture(const VideoWindow &w, const Rect &r, uint32_t *tw, uint32_t *th, float *range)
 {
-    *tw = std::max(2u, (r.w + VideoWindow::kCell - 1) / VideoWindow::kCell);
-    *th = std::max(2u, (r.h + VideoWindow::kCell - 1) / VideoWindow::kCell);
+    /* made on the service's loop: small whatever the rect */
+    *tw = std::min(256u, std::max(2u, (r.w + VideoWindow::kCell - 1) / VideoWindow::kCell));
+    *th = std::min(256u, std::max(2u, (r.h + VideoWindow::kCell - 1) / VideoWindow::kCell));
     /* wide enough for the way between the outlines, so the edge moves evenly */
     float far = 0;
     for (size_t i = 0; i + 1 < w.open.size(); i += 2)

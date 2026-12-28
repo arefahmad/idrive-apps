@@ -438,6 +438,7 @@ bool VideoLayer::ensure_block_resources()
         if (block_quad_) {
             g_->drop_quad(block_quad_);
             block_quad_ = 0;
+            window_anim_[1] = 0;
         }
         for (int k = 0; k < 2; k++)
             if (block_buf_[k]) {
@@ -765,6 +766,7 @@ void VideoLayer::place()
 
 Stage VideoLayer::stage(int64_t now_ms)
 {
+    now_ms_ = now_ms;
     staged_ = Staged();
     if (!g_ || !drawn_)
         return Stage::Idle;
