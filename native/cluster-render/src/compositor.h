@@ -48,9 +48,9 @@
  * other targets at once, and the whole refill while the other targets'
  * budget sits full. The two together never hold more than one burst. The
  * other targets never get less than the rest, and with no such layer they
- * go exactly as they would without it. Evidence from such a target is
- * logged, never counted towards the cap, and its bytes are not the link's
- * load for the governor, so it never moves the cap.
+ * go exactly as they would without it. The HUD's writes and failures do
+ * not score congestion. Its video can establish recent drawing for the
+ * loss of the whole display link (governor.h).
  *
  * Videos: each video layer keeps buffers on the display (video_layer.h),
  * whose memory nobody has measured, so the display holds at most
@@ -144,12 +144,10 @@
  * load, the target is wanted, its scene is the file's (Gpu::load), and every
  * layer on it waits with reason "scene", as below an exclusive layer. The
  * content's edits (scene_edit.h) stage in the target's one flush a tick; a
- * scene loaded again gets them all again. When the content comes or goes,
- * the published scene is stale (Scenes::stale) and the slot manager
- * publishes the target again: at once while something wants it, else after
- * the linger, when it is released. A content's file replaced, its scene is
- * outdated (Scenes::outdated) and published again in place, the target
- * kept in its slot. The files' sizes are charged to the
+ * scene loaded again gets them all again. When the content comes or goes
+ * or its file changes, the slot manager releases the target, after its
+ * linger if unwanted, and publishes the new scene at the next request.
+ * The files' sizes are charged to the
  * budget when the scene is published and when the display takes it again:
  * the renderer fetches its resources then.
  *
@@ -222,6 +220,17 @@ struct SceneLayers {
     int32_t order = 0, over = 0;
 };
 
+/* Where a host wants the hosted producer's turn card, in the host's target
+ * (PROTOCOL.md "The host's turn card"): centred on x and at most w wide, the
+ * upper edge of a card at the top at top, the lower edge of one at the
+ * bottom at bottom (0: no place there). w 0: no card. */
+struct HostCard {
+    int32_t x = 0, top = 0, bottom = 0;
+    uint32_t w = 0;
+    bool within(const Rect &r) const;
+    std::string text() const;   /* for the status; empty: no card */
+};
+
 /* A scene content showing another target's content (PROTOCOL.md "host"): at
  * rect in its own target, the part src of the hosted target; shown 0:
  * nowhere. edge: drawn on the videos other clients draw inside rect there
@@ -234,6 +243,12 @@ struct Host {
      * from layers", hide). */
     bool hide = false;
     VideoEdge edge;
+    VideoWindow window;   /* the outline the picture is seen through (PROTOCOL.md "The host's window") */
+    /* The hosting app's name for the picture it wants in the rect, carried
+     * to every client in the host event and never interpreted here
+     * (PROTOCOL.md "host", layout); empty: none. */
+    std::string layout;
+    HostCard card;   /* carried in the host event too */
 };
 
 class Compositor : public Scenes {
@@ -405,9 +420,8 @@ public:
     /* A scene content, owned by a client (above); 0 with *err when the
      * target has one already. */
     uint32_t add_scene(uint64_t owner, int target, const SceneSource &src, bool contend, std::string *err);
-    /* Its file replaced, its edits gone: published again in place
-     * (Scenes::outdated), the target not released. False when id is not
-     * owner's scene content. */
+    /* Replacing the file clears its edits and makes the publication
+     * stale. False when id is not owner's scene content. */
     bool replace_scene(uint64_t owner, uint32_t id, const SceneSource &src, bool contend);
     /* The target's scene content (not failed to load); 0: none. */
     uint32_t scene_on(int target) const { return content(target); }
@@ -452,7 +466,9 @@ public:
      * producer's videos (other clients' on into marked with hosted's name,
      * LayerParams::hosted) are stacked just under the anchor, or just over
      * it when it is exclusive, and over any seen layer an eligible host it
-     * won over drew over the rect, so neither hides them. */
+     * won over drew over the rect, so neither hides them. With a place for
+     * a turn card (Host::card), images marked so are stacked there too, just
+     * over those videos. */
     bool host_layers(uint64_t owner, int into, int hosted, const Host &h, std::string *err);
     void unhost_layers(uint64_t owner, int hosted);
     /* A host from layers' rect and part are at least this big: smaller,
@@ -537,6 +553,9 @@ public:
      * holds them. */
     uint32_t fps_cap(uint64_t owner, const FpsRequest **by = nullptr) const;
     Governor &governor() { return governor_; }
+    /* Where the video layers' uploads and the flushes spend their time
+     * (stage_times.h). */
+    StageTimes &stage_times() { return stage_times_; }
     /* The target's layers whose change waits to uncover a video's tiles
      * (defer_uncover). */
     uint32_t held_layers(int target) const { return targets_[target].held_n; }
@@ -598,7 +617,7 @@ public:
     void set_clock(int64_t (*clock_us)()) { clock_us_ = clock_us; }
     /* Layers by id, for status reports. */
     std::vector<const Layer *> layers() const;
-    /* The sum of the target's layers' write_stats(). */
+    /* All writes to the target, including layers and composites since dropped. */
     WriteStats write_stats(int target) const;
     std::vector<const Asset *> assets() const;
     uint64_t owner_of(uint32_t id) const;
@@ -608,10 +627,7 @@ public:
     /* Charges the budget the scene's buffer bytes, layers' and assets', or
      * a file scene's files. */
     void resent(const TargetSpec &t, int64_t now_ms) override;
-    /* A scene content came or went since the target's scene was published. */
     bool stale(const TargetSpec &t) const override;
-    /* The published file scene's content has another file since. */
-    bool outdated(const TargetSpec &t) const override;
 
 private:
     /* A layer as the scene shows it, for what it covers: drawn, its place
@@ -650,7 +666,7 @@ private:
             int z = 0;
             uint32_t others_fps = 0;
             bool visible = false, exclusive = false, prewarm = false, preload = false;
-            bool contend = false, guide_hold = true, yield = true;
+            bool contend = false, guide_hold = true, yield = true, remember = false;
             bool ready = false, shown = false, refused = false;
             bool have = true, clean = true, aref = false;
         } arr_snap;
@@ -690,6 +706,7 @@ private:
         std::map<int, Host> hosts;   /* by hosted target */
     };
     struct Target {
+        WriteStats retired;   /* writes made before a layer or composite was removed */
         bool flushing = false;   /* slots_->flushing() at the last render() */
         int64_t key_tokens = 0;  /* its key bucket's bytes (refill_keys()) */
         std::unique_ptr<Graph> graph;
@@ -942,6 +959,7 @@ private:
     Governor governor_;
     crk::UploadPacer pacer_;
     crk::UploadPacer share_;
+    StageTimes stage_times_;
     int64_t slow_flush_us_ = 150000;
     int64_t file_tick_ms_ = 0;
     int fade_ms_ = 0;
@@ -954,6 +972,8 @@ private:
     uint64_t second_bytes_ = 0;
     int64_t second_ms_ = 0;
     int64_t (*clock_us_)() = nullptr;
+    int map_fx_ = 0;
+    bool map_tried_ = false;
     int atlas_fx_ = 0, block_fx_ = 0, image_fx_ = 0;
     int text_fx_ = 0;   /* the text layers' (text_layer.h); 0: none */
     bool text_tried_ = false;
@@ -961,11 +981,16 @@ private:
     bool sdf_tried_ = false;
     bool sdf_effect();
     std::map<uint32_t, FontEntry> fonts_;
-    int edge_fx_[2] = {0, 0};   /* kEdgeAtlasFragmentShader, kEdgeBlockFragmentShader; 0: no edges */
+    int edge_fx_[3] = {};   /* atlas, direct blocks, indexed blocks */
     bool edge_tried_ = false;
+    int window_fx_[3] = {};   /* as edge_fx_ */
+    bool window_tried_ = false;
     bool edge_effects();
     /* The edge of the host whose rect holds e's video on target ti, or none. */
     VideoEdge edge_for(int ti, const Entry &e) const;
+    /* The window of the live host from layers this video is drawn for. */
+    VideoWindow window_for(int ti, const Entry &e) const;
+    bool window_effects();
     int cut_fx_ = 0;   /* the cut-outs' quads (cutout()), compiled at the first */
     /* The target's cut-outs to its scene; false where it refused them. */
     bool apply_cuts(Target &t);
