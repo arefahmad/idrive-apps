@@ -42,10 +42,14 @@ concurrency:
 jobs:
   publish:
     # main only: the release commit goes on top of it
+    # by itself only for main's newest commit, once its own tests passed: after two
+    # pushes close together the older one's run is skipped (2026-12-30: both ran, and
+    # the second failed at its push with everything already released)
     if: >-
       github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_repository.full_name == github.repository))
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_sha == github.sha))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
