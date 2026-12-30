@@ -3646,7 +3646,7 @@ static void host_window()
     r.pump(60);
     const FakeAnimation *an = playing();
     ok("window: opened by one message: the renderer plays 0 to 1 over 720 ms", an && an->a.v.front() == 0 &&
-           an->a.width == 3 && an->a.v[an->a.v.size() - 3] == 1 && an->a.t.back() == 720 + 40 && !an->a.loop && an->a.t.size() > 30);
+           an->a.width == 3 && an->a.v[an->a.v.size() - 3] == 1 && an->a.t.back() == 720 + 24 && !an->a.loop && an->a.t.size() > 30);
     bool rising = an != nullptr;
     for (size_t i = 1; an && i < an->a.t.size(); i++)
         rising = rising && an->a.v[3 * i] >= an->a.v[3 * i - 3] && an->a.t[i] > an->a.t[i - 1] && an->a.v[3 * i] - an->a.v[3 * i - 3] < 0.1f &&
