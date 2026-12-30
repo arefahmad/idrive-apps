@@ -52,6 +52,11 @@ when both builds match; it skips a version already published with other
 bytes. A tool kit holds what mgu-store's `deploy/hu artifact` packs, byte
 for byte.
 
+**This fork's numbers.** They follow upstream's: a merge of upstream takes its
+versions, one patch higher (waze-on-cluster's tests read from the number what a
+version can do). Such a merge goes to main directly: `versions` refuses it in a
+pull request.
+
 **Gated components.** This fork has none (`GATED` in `release.js`); in upstream,
 `waze-on-cluster` publishes a new version to GitHub
 only when the component's source commit has a successful commit status
