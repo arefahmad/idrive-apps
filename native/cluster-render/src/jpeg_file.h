@@ -10,13 +10,15 @@
 
 namespace cr {
 
-/* Where cover files may come from: the media service's own folder, nothing else. */
+/* Where cover files may come from: the media service's own folder, and the one the apps share covers in (a song's
+ * cover kept from before, there before the car writes its file). Nothing else. */
 extern const char *const kJpegDir;
+extern const char *const kSharedJpegDir;
 
 /*
  * The JPEG at path, fitted to w x h RGBA (straight alpha) in *out: its centred square, the top-left `crop` of it
  * (0.25-1: 0.9 leaves out the corner Apple draws its explicit badge in), scaled by averaging, corners rounded by
- * `radius` pixels. False with *err for a path outside kJpegDir, a file over 2 MB, a picture over 2048 x 2048 or one
+ * `radius` pixels. False with *err for a path outside those two folders, a file over 2 MB, a picture over 2048 x 2048 or one
  * that does not decode.
  */
 bool jpeg_fit(const std::string &path, uint32_t w, uint32_t h, double crop, uint32_t radius, std::vector<uint8_t> *out,

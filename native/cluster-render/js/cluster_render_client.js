@@ -360,6 +360,7 @@ class ClusterRender extends EventEmitter {
             this.sceneAnim = ev.scene_anim === 1;   /* takes --play and --skip edit lines */
             this.texts = ev.text === 1;
             this.jpegs = ev.jpeg >= 1;   /* the service decodes cover files itself (jpeg) */
+            this.jpegShared = ev.jpeg >= 3;   /* ... also from the folder the apps share covers in, /tmp/aref_covers */
             this.jpegBackdrops = ev.jpeg >= 2;   /* ... and makes a backdrop of one (jpeg blur, dim, mask) */
             this.overOrder = ev.over_order === 1;   /* takes a scene's over_order */
             this.cuts = ev.cutout === 1;   /* takes cut-outs (cutout()) */

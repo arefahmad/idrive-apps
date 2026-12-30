@@ -28,6 +28,25 @@ int main()
     CHECK(!cr::jpeg_fit(dir + "bad.jpg", 10, 10, 1, 0, &out, &err), "a file that isn't a JPEG is refused");
     CHECK(symlink("/etc/passwd", (dir + "link.jpg").c_str()) == 0, "a symlink made");
     CHECK(!cr::jpeg_fit(dir + "link.jpg", 10, 10, 1, 0, &out, &err), "a symlink is refused");
+    /* the shared folder: a cover of ours, decoded once for cover and backdrop, again once rewritten; never through a link */
+    char tmpl2[] = "/tmp/jpegsharedXXXXXX";
+    const std::string sdir = std::string(mkdtemp(tmpl2)) + "/";
+    setenv("CR_JPEG_SHARED_DIR", sdir.c_str(), 1);
+    if (src) {
+        std::vector<uint8_t> one, two, three;
+        CHECK(std::system(("ls '" + std::string(src) + "'/*.jpg | head -1 | xargs -I{} cp {} '" + sdir + "a.jpg'").c_str()) == 0, "a shared cover");
+        CHECK(cr::jpeg_fit(sdir + "a.jpg", 170, 170, 1, 3, &one, &err) && cr::jpeg_fit(sdir + "a.jpg", 170, 170, 1, 3, &two, &err) && one == two,
+              "a shared cover is taken, the same the second time");
+        CHECK(std::system(("ls '" + std::string(src) + "'/*.jpg | sed -n 2p | xargs -I{} cp {} '" + sdir + "b.jpg' && mv '" + sdir + "b.jpg' '" + sdir + "a.jpg'").c_str()) == 0 &&
+              cr::jpeg_fit(sdir + "a.jpg", 170, 170, 1, 3, &three, &err) && three != one, "replaced by another picture: the new one");
+        const std::string ln = sdir.substr(0, sdir.size() - 1) + "ln";
+        CHECK(symlink(sdir.c_str(), ln.c_str()) == 0, "a link to the folder made");
+        setenv("CR_JPEG_SHARED_DIR", (ln + "/").c_str(), 1);
+        CHECK(!cr::jpeg_fit(ln + "/a.jpg", 10, 10, 1, 0, &out, &err), "a shared folder that is a link is refused");
+        unlink(ln.c_str());
+        setenv("CR_JPEG_SHARED_DIR", sdir.c_str(), 1);
+    }
+    CHECK(!cr::jpeg_fit(sdir + "../passwd.jpg", 10, 10, 1, 0, &out, &err), "a path out of the shared folder is refused");
     if (src) {
         DIR *d = opendir(src);
         int n = 0;
