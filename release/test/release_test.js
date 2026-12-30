@@ -526,11 +526,12 @@ test('the gate: waze-on-cluster needs a successful release-check/waze-on-cluster
     const c = { id: 'waze-on-cluster', kind: 'tool', version: '0.17.2' };
     const src = 'a'.repeat(40);
     const status = (o) => Object.assign({ context: 'release-check/waze-on-cluster', state: 'success', description: 'c'.repeat(64) }, o);
-    assert.strictEqual(gateProblem(c, status({}), src), null, 'a successful status');
-    assert.strictEqual(gateProblem(c, null, src), 'waze-on-cluster@0.17.2: release-check/waze-on-cluster on aaaaaaaaaaaa is missing');
-    assert.match(gateProblem(c, status({ state: 'failure', description: 'CarPlay runs the patch' }), src), /is failure: CarPlay runs the patch$/);
-    assert.match(gateProblem(c, status({ state: 'pending', description: null }), src), /is pending$/);
-    ['cluster-render', 'robertn_waze_cluster'].forEach((id) => assert.strictEqual(gateProblem({ id, version: '1.0.0' }, null, src), null, id));
+    assert.strictEqual(gateProblem(c, status({}), src, ['waze-on-cluster']), null, 'a successful status');
+    assert.strictEqual(gateProblem(c, null, src, ['waze-on-cluster']), 'waze-on-cluster@0.17.2: release-check/waze-on-cluster on aaaaaaaaaaaa is missing');
+    assert.match(gateProblem(c, status({ state: 'failure', description: 'CarPlay runs the patch' }), src, ['waze-on-cluster']), /is failure: CarPlay runs the patch$/);
+    assert.match(gateProblem(c, status({ state: 'pending', description: null }), src, ['waze-on-cluster']), /is pending$/);
+    ['cluster-render', 'robertn_waze_cluster'].forEach((id) => assert.strictEqual(gateProblem({ id, version: '1.0.0' }, null, src, ['waze-on-cluster']), null, id));
+    assert.strictEqual(gateProblem(c, null, src), null, 'this fork gates none');
 });
 
 test('the gate: a check with no result yet is waited for, a result or the end of the wait ends it', () => {

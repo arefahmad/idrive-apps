@@ -52,7 +52,8 @@ when both builds match; it skips a version already published with other
 bytes. A tool kit holds what mgu-store's `deploy/hu artifact` packs, byte
 for byte.
 
-**Gated components.** `waze-on-cluster` publishes a new version to GitHub
+**Gated components.** This fork has none (`GATED` in `release.js`); in upstream,
+`waze-on-cluster` publishes a new version to GitHub
 only when the component's source commit has a successful commit status
 `release-check/<id>`. `publish` reads it through the GitHub API and refuses
 the version without it. While the check has no result yet, `publish` waits

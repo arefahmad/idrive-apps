@@ -43,7 +43,8 @@ const REPO = path.resolve(__dirname, '..');
 const OUT = path.join(__dirname, 'out');
 const PACKER = path.join('release', 'tool_artifact.js');
 // published to GitHub only with a passing release-check/<id> status on its source (release/README.md)
-const GATED = ['waze-on-cluster'];
+// This fork has none (its owner's choice, 2026-12-30): upstream's own check sets that status, and only on upstream's commits.
+const GATED = [];
 // how long a publish waits for the release checks that have no result yet, and how often it looks
 const CHECK_WAIT_MINUTES = 60;
 const CHECK_POLL_MS = 20000;
@@ -414,8 +415,8 @@ function stampOnly(c, sha, paths, repo) {
  * has no successful release-check/<id> status. null: it may. status: the
  * newest release-check/<id> status of the source commit, or null. The
  * status names the source; the release picks the version. */
-function gateProblem(c, status, source) {
-    if (!GATED.includes(c.id)) {
+function gateProblem(c, status, source, gated = GATED) {
+    if (!gated.includes(c.id)) {
         return null;
     }
     const where = `${c.id}@${c.version}: release-check/${c.id} on ${String(source).slice(0, 12)}`;
