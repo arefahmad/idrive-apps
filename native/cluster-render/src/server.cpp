@@ -1326,7 +1326,7 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
                                  {"host_card", "1"},
                                  {"fresh_ms", "1"},
                                  {"canvas", "1"},
-                                 {"jpeg", "2"},
+                                 {"jpeg", "3"},
                                  {"curves", "1"},
                                  {"nodes", "1"},
                                  {"draw", "1"},

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `jpeg` also takes covers from `/tmp/aref_covers/` (hello `jpeg` 3), where apps share a song's cover kept from before: it shows without waiting for the car's file. A song's cover and backdrop from one file are decoded once.
+
 ## 0.11.7
 
 - `jpeg` (an image layer's picture from a cover file the car's media service wrote, decoded natively with stb_image and fitted to the layer: crop, rounded corners; hello `jpeg` 1): a client shows a song's cover by naming the file instead of decoding it in JavaScript and sending its pixels. 20 covers to 300 x 300: 8.6 ms each on the build host.

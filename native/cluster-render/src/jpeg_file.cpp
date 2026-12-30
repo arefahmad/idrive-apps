@@ -37,6 +37,7 @@
 namespace cr {
 
 const char *const kJpegDir = "/tmp/mediaramdisk_hu/covers/";
+const char *const kSharedJpegDir = "/tmp/aref_covers/";
 
 namespace {
 
@@ -53,24 +54,64 @@ bool ends_with(const std::string &s, const char *suf)
     return true;
 }
 
+/* Whether path is a plain .jpg name in dir: no other file on the unit can be read through this. */
+bool in_dir(const std::string &path, const std::string &dir)
+{
+    return path.compare(0, dir.size(), dir) == 0 && path.find('/', dir.size()) == std::string::npos &&
+           path.find("..") == std::string::npos && (ends_with(path, ".jpg") || ends_with(path, ".jpeg"));
+}
+
+/* The picture decoded last, RGB: a song's cover and its backdrop come from one file, one after the other. */
+struct Decoded {
+    dev_t dev = 0;
+    ino_t ino = 0;
+    off_t size = 0;
+    struct timespec mtime = {0, 0}, ctime = {0, 0};
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgb;
+};
+Decoded last;
+
+bool same_file(const Decoded &d, const struct stat &st)
+{
+    return !d.rgb.empty() && d.dev == st.st_dev && d.ino == st.st_ino && d.size == st.st_size &&
+           d.mtime.tv_sec == st.st_mtim.tv_sec && d.mtime.tv_nsec == st.st_mtim.tv_nsec &&
+           d.ctime.tv_sec == st.st_ctim.tv_sec && d.ctime.tv_nsec == st.st_ctim.tv_nsec;
+}
+
 }  // namespace
 
 bool jpeg_fit(const std::string &path, uint32_t w, uint32_t h, double crop, uint32_t radius, std::vector<uint8_t> *out,
               std::string *err)
 {
     const char *dir = std::getenv("CR_JPEG_DIR") ? std::getenv("CR_JPEG_DIR") : kJpegDir;   /* tests only */
-    /* the media service's folder only, a plain .jpg name in it: no other file on the unit can be read through this */
-    const std::string d(dir);
-    if (path.compare(0, d.size(), d) != 0 || path.find('/', d.size()) != std::string::npos || path.find("..") != std::string::npos ||
-        !(ends_with(path, ".jpg") || ends_with(path, ".jpeg"))) {
-        *err = std::string("a cover is a .jpg file in ") + d;
+    const char *shared = std::getenv("CR_JPEG_SHARED_DIR") ? std::getenv("CR_JPEG_SHARED_DIR") : kSharedJpegDir;
+    const bool ours = in_dir(path, shared);
+    if (!ours && !in_dir(path, dir)) {
+        *err = std::string("a cover is a .jpg file in ") + dir + " or " + shared;
         return false;
     }
     if (w == 0 || h == 0 || w > 2048 || h > 2048) {
         *err = "the layer's size is not one a cover fits";
         return false;
     }
-    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    /* the shared folder is the apps' own, made by one of them: it must be a real folder, not a link to another */
+    int dfd = AT_FDCWD;
+    std::string name = path;
+    if (ours) {
+        const std::string sd(shared);
+        dfd = ::open(sd.substr(0, sd.size() - 1).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (dfd < 0) {
+            *err = std::string("cover folder: ") + std::strerror(errno);
+            return false;
+        }
+        name = path.substr(sd.size());
+    }
+    const int fd = ::openat(dfd, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    const int open_errno = errno;
+    if (dfd != AT_FDCWD)
+        ::close(dfd);
+    errno = open_errno;
     if (fd < 0) {
         *err = std::string("cover file: ") + std::strerror(errno);
         return false;
@@ -81,6 +122,10 @@ bool jpeg_fit(const std::string &path, uint32_t w, uint32_t h, double crop, uint
         *err = "cover file: not a regular file of up to 2 MB";
         return false;
     }
+    if (same_file(last, st))
+        ::close(fd);
+    else {
+    last.rgb.clear();
     std::vector<uint8_t> buf((size_t)st.st_size);
     size_t got = 0;
     while (got < buf.size()) {
@@ -104,6 +149,13 @@ bool jpeg_fit(const std::string &path, uint32_t w, uint32_t h, double crop, uint
         *err = std::string("cover file: ") + (stbi_failure_reason() ? stbi_failure_reason() : "does not decode");
         return false;
     }
+    last.rgb.assign(px, px + (size_t)iw * ih * 3);
+    stbi_image_free(px);
+    last.dev = st.st_dev; last.ino = st.st_ino; last.size = st.st_size; last.mtime = st.st_mtim; last.ctime = st.st_ctim;
+    last.w = iw; last.h = ih;
+    }
+    const int iw = last.w, ih = last.h;
+    const unsigned char *px = last.rgb.data();
     /* the centred square, then its top-left `crop`; the part of that the layer's shape takes (cover fit) */
     const double side = (double)std::min(iw, ih), ox = (iw - side) / 2, oy = (ih - side) / 2;
     const double c = crop < 0.25 ? 0.25 : crop > 1 ? 1 : crop, reg = side * c;
@@ -140,7 +192,6 @@ bool jpeg_fit(const std::string &path, uint32_t w, uint32_t h, double crop, uint
             }
         }
     }
-    stbi_image_free(px);
     return true;
 }
 
