@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.21.8
+
 - Its copy of the cluster client knows whether the cluster renderer takes
   covers from the folder apps share (`jpegShared`). Nothing changes on the
   map.
