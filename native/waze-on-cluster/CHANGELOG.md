@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.21.7
+
 - When the map moves between the cluster, the HUD and the full view, its old
   picture stays until the new one is drawn, so it no longer goes dark in
   between.

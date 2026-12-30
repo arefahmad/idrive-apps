@@ -2,12 +2,15 @@
 
 ## Unreleased
 
+## 0.11.8
+
 CarPlay zoom (fork arefahmad/idrive-apps): a Zoom slider under CarPlay (left shows more
 map, right bigger text) steps the size the phone is told the cluster map has (1088x480, 1224x540, 1360x600,
 1632x720 at the same 138x61 mm), so Apple Maps draws more map with smaller
 text and turn card. The cluster gets the same 1088x480 picture: the head
 unit's decoder scales it down. A change re-applies the patch and restarts
 CarPlay.
+
 ## 0.11.7
 
 - Keep the turn box, head-up display settings and log capture controls in sync across reconnections and driver changes.
