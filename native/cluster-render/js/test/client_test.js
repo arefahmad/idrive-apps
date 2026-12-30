@@ -68,7 +68,7 @@ function readFrames(s, messages, captureBinary) {
             const end = 4 + buf.readUInt32LE(0);
             if (buf.length < end) break;
             if (buf[4] === 0x4a) messages.push(JSON.parse(buf.slice(5, end).toString('utf8')));
-            else if (captureBinary) messages.push({ binary: true });
+            else if (captureBinary) messages.push({ binary: buf.slice(4, end) });
             buf = buf.slice(end);
         }
     });
@@ -156,8 +156,9 @@ async function main() {
         vs: '#version 100\nattribute vec3 a_position;\nuniform mat4 u_mvp;\n' +
             'void main(){gl_Position=u_mvp*vec4(a_position,1.0);}',
         fs: '#version 100\nprecision mediump float;\nvoid main(){gl_FragColor=vec4(1.0);}' }));
-    ok('geometry with an index past its vertices is refused here',
-        !ovl.geometry(car, 1, { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 3] }));
+    for (const index of [3, -1, 0.5, '2', NaN])
+        ok('geometry rejects invalid index ' + String(index),
+            !ovl.geometry(car, 1, { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, index] }));
     ok('a mesh layer waits for its geometry', await until(() => eo.layer[car] === 'stalled', 1000));
     ovl.geometry(car, 1, { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] });
     ovl.transform(car, 1, { ry: 30 });
@@ -651,11 +652,16 @@ async function main() {
         ovl.layers.size === layersBefore);
     const full = new Text(ovl, font, fontRef, { target: 'panel', klass: 'overlay', x: 0, y: 100, w: 1600, h: 32 });
     const line = '12'.repeat(32);
+    const writes = [], socket = ovl.sock, write = socket.write;
+    socket.write = (b, ...rest) => { writes.push(b); return write.call(socket, b, ...rest); };
     const fits = full.set(line);
-    const bytes = (o) => Buffer.byteLength(JSON.stringify(o)) + 5;
-    ok('text: 64 glyphs by default, a full line of them one message of its string, under 120 bytes',
-        fits && ovl.layers.get(full.ref).opts.max === 64 &&
-        bytes({ op: 'text', ref: full.ref, text: line }) < 120);
+    socket.write = write;
+    ok('text: a full line of 64 glyphs fits by default', fits && ovl.layers.get(full.ref).opts.max === 64);
+    const packet = writes[0];
+    const msg = writes.length === 1 && packet.length < 120 && packet[4] === 0x4a &&
+        packet.readUInt32LE(0) === packet.length - 4 && JSON.parse(packet.slice(5).toString('utf8'));
+    ok('text: one message of its string, under 120 bytes',
+        msg && msg.op === 'text' && msg.ref === full.ref && msg.text === line);
     ok('text: its colour changed, a colour past 1 refused here',
         ovl.textStyle(full.ref, { color: [1, 0, 0, 1] }) && !ovl.textStyle(full.ref, { color: [2, 0, 0, 1] }) &&
         !ovl.setText(fontRef, 'x'));
@@ -762,7 +768,9 @@ async function main() {
         'after its hello', await until(() => got.some((m) => m.op === 'bind' && m.ref === rout), 2000) &&
         got.some((m) => m.op === 'canvas' && m.ref === rcv) && got.some((m) => m.op === 'layer' && m.ref === rin &&
         m.canvas === rcv && m.x === 4) && got.some((m) => m.op === 'part' && m.ref === rmesh) &&
-        got.some((m) => m.binary) && got.some((m) => m.op === 'uniform' && m.ref === rin));
+        got.some((m) => m.binary && m.binary.length >= 18 && m.binary[0] === 0x4d &&
+            m.binary.readUInt32LE(1) === rmesh && m.binary.readUInt32LE(5) === 1) &&
+        got.some((m) => m.op === 'uniform' && m.ref === rin));
     ok('reconnect replays the latest remember option',
         got.some((m) => m.op === 'layer' && m.ref === rout && m.remember === 0));
     const at = (pred) => got.findIndex(pred);
@@ -860,7 +868,10 @@ async function main() {
     let opens = 0;
     const open = waze._open.bind(waze);
     waze._open = () => { opens++; open(); };
+    waze.blocked = true;
+    ok('a video frame waits for the socket', waze.frame(map, atlas, 42) && waze.pendingFrames.has(map));
     waze.close();
+    ok('close discards the video frame waiting for the old socket', !waze.pendingFrames.size);
     waze.connect();   /* in the same tick: the old socket's close comes later */
     await sleep(750);
     ok('closed and connected again at once: one connection, ready', opens === 1 && waze.ready && waze.sock);

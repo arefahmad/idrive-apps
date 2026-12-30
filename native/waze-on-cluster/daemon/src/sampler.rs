@@ -309,8 +309,7 @@ type Usage = (u64, u64, Vec<(String, u64, u64)>);
 struct Thread {
     sched: String,
     comm: String,
-    run: u64,
-    wait: u64,
+    last_schedstat: Option<(u64, u64)>,
     /// its schedstat, kept open (OPEN_MAX at most), read again from 0
     file: Option<fs::File>,
 }
@@ -521,6 +520,8 @@ impl Sampler {
         let (name, pid) = (self.procs[i].name, self.procs[i].pid.clone());
         let dir = join(&proc_, &format!("{}/task", pid));
         let source = format!("threads of {}/{}", name, pid);
+        // A delta needs two consecutive samples from the same counter.
+        let previous_ticks = self.procs[i].ticks.take();
         let tids = match readdir_sorted(&dir) {
             Ok(t) => {
                 self.check(&source, Ok(()));
@@ -528,6 +529,9 @@ impl Sampler {
             }
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) || e.raw_os_error() == Some(libc::ESRCH) => return None,
             Err(e) => {
+                for t in self.procs[i].threads.values_mut() {
+                    t.last_schedstat = None;
+                }
                 self.check::<()>(&source, Err(sys_err(&e, "scandir", &dir, None).message));
                 return Some(None);
             }
@@ -539,7 +543,7 @@ impl Sampler {
         for tid in tids {
             let base = join(&dir, &tid);
             let prev = self.procs[i].threads.remove(&tid);
-            let mut t = prev.unwrap_or(Thread { sched: String::new(), comm: String::new(), run: u64::MAX, wait: u64::MAX, file: None });
+            let mut t = prev.unwrap_or(Thread { sched: String::new(), comm: String::new(), last_schedstat: None, file: None });
             let had = t.file.is_some();
             let keep = had || self.open < OPEN_MAX;
             let r = read_schedstat(&mut t.file, &join(&base, "schedstat"), keep);
@@ -558,10 +562,6 @@ impl Sampler {
                     None
                 }
             };
-            if let (Some((run, w)), u64::MAX) = (ss, t.run) {
-                t.run = run;
-                t.wait = w;
-            }
             if sched || t.sched.is_empty() {
                 if let Some(st) = read(&join(&base, "stat")).ok().and_then(|x| parse_stat(&x)) {
                     let s = sched_text(&st);
@@ -572,16 +572,15 @@ impl Sampler {
                     }
                 }
             }
-            if let Some((run, w)) = ss {
-                let (dr, dw) = (delta(run, t.run) / 1000, delta(w, t.wait) / 1000);
+            if let (Some((run, w)), Some((prev_run, prev_wait))) = (ss, t.last_schedstat) {
+                let (dr, dw) = (delta(run, prev_run) / 1000, delta(w, prev_wait) / 1000);
                 if dr >= THREAD_MIN_US || dw >= THREAD_MIN_US {
                     moved.push((tid.clone(), dr, dw));
                 }
                 cpu += dr;
                 wait += dw;
-                t.run = run;
-                t.wait = w;
             }
+            t.last_schedstat = ss;
             seen.insert(tid, t);
         }
         let left = std::mem::replace(&mut self.procs[i].threads, seen);
@@ -592,9 +591,8 @@ impl Sampler {
                 self.check::<()>(&source, Err(e));
                 /* CPU from the process's ticks (10 ms), no wait */
                 let ticks = read(&join(&proc_, &format!("{}/stat", pid))).ok().and_then(|x| parse_stat(&x)).map(|s| s.ticks);
-                let before = self.procs[i].ticks;
                 self.procs[i].ticks = ticks;
-                cpu = match (ticks, before) {
+                cpu = match (ticks, previous_ticks) {
                     (Some(a), Some(b)) => delta(a, b) * 10000,
                     _ => 0,
                 };
@@ -648,10 +646,13 @@ impl Sampler {
     /// the open file it is read from (one write gives both); None when it
     /// cannot be read (said once) or did not change.
     fn changed(&mut self, source: &str, p: &str, which: fn(&mut Sampler) -> &mut Option<Stamp>) -> Option<String> {
-        let opened = fs::File::open(p).map_err(|e| sys_err(&e, "open", p, None).message);
-        let f = self.check(source, opened)?;
+        let f = match fs::File::open(p) {
+            Ok(f) => f,
+            Err(e) => return self.check(source, Err(sys_err(&e, "open", p, None).message)),
+        };
         let st = f.metadata().ok().map(|m| Stamp(m.ino(), m.size(), m.mtime(), m.mtime_nsec()));
         if st.is_some() && st == *which(self) {
+            self.check(source, Ok(()));
             return None;
         }
         let mut b = Vec::new();
@@ -889,12 +890,12 @@ mod tests {
 
     #[test]
     fn kv() {
-        let t = "rtp: packets=10 nals=5 aus=3 lost=1 bad=0\nqueue: 0 dropped\ncounters: bytes=1400 largest_frame=900 wait_ms=2\npictures: cluster=7 hud=0\n";
+        let t = "rtp: packets=10 nals=5 aus=3 lost=1 bad=0\nqueue: dropped=1\ncounters: bytes=1400 largest_frame=900 wait_ms=2\npictures: cluster=7 hud=0\n";
         let m = parse_kv(t, &["rtp", "counters", "pictures"]);
         assert_eq!(m["rtp.packets"], 10);
         assert_eq!(m["counters.largest_frame"], 900);
         assert_eq!(m["pictures.cluster"], 7);
-        assert!(!m.contains_key("queue.0"));
+        assert!(!m.contains_key("queue.dropped"));
     }
 
     #[test]
@@ -957,6 +958,54 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn file_recovery() {
+        let t = Tree::new("recovery");
+        let mut s = Sampler::new(t.roots());
+        let counters = join(&t.0, "cr/counters.txt");
+        fs::create_dir_all(&counters).unwrap();
+        let mut events = |ms| {
+            s.tick(ms, ms).iter().filter_map(|line| {
+                let (_, event) = line.split_once("# cluster-render counters.txt: ")?;
+                Some(event.split(':').next()?.to_string())
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(events(0.0), ["EISDIR"]);
+        assert!(events(1000.0).is_empty());
+        fs::remove_dir(&counters).unwrap();
+        t.put("cr/counters.txt", "upload: bytes=5 frames=1 holds=0\n");
+        assert_eq!(events(2000.0), ["readable again"]);
+        assert!(events(3000.0).is_empty());
+
+        let saved = join(&t.0, "saved");
+        fs::rename(&counters, &saved).unwrap();
+        assert_eq!(events(4000.0), ["ENOENT"]);
+        fs::rename(&saved, &counters).unwrap();
+        assert_eq!(events(5000.0), ["readable again"]);
+    }
+
+    #[test]
+    fn alternating_cpu_sources() {
+        let t = Tree::new("alternating");
+        let stat = |ticks| t.put("proc/42/stat", &stat_line("42", "carplay", (ticks, 0), 0, 500, (0, 0)));
+        stat(1);
+        let mut s = Sampler::new(t.roots());
+        s.enumerate();
+        let mut sample = |ticks, schedstat| {
+            stat(ticks);
+            t.put("proc/42/task/42/schedstat", schedstat);
+            s.threads(0, false).unwrap().unwrap()
+        };
+        let idle = (0, 0, vec![]);
+        assert_eq!(sample(1, "10000000 2000000 1"), idle);
+        assert_eq!(sample(2, ""), idle);
+        assert_eq!(sample(4, ""), (20000, 0, vec![]));
+        assert_eq!(sample(5, "50000000 4000000 2"), idle);
+        assert_eq!(sample(6, "60000000 5000000 3"), (10000, 1000, vec![("42".into(), 10000, 1000)]));
+        assert_eq!(sample(7, ""), idle);
+        assert_eq!(sample(8, ""), (10000, 0, vec![]));
     }
 
     #[test]

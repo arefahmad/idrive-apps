@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "block_pack.h"
+#include "block_shader.h"
 #include "yuv_atlas.h"
 
 namespace crs {
@@ -75,16 +76,7 @@ uniform vec4 u_edge;
 uniform vec2 u_look;
 uniform float u_opacity;
 varying vec2 v_uv;
-float byte_of(float s) { return floor(s * 255.0 + 0.5); }
-vec3 rgb565(float lo, float hi) {
-    float r = floor(hi * 0.125);
-    float g_hi = hi - r * 8.0;
-    float g_lo = floor(lo * 0.03125);
-    float b = lo - g_lo * 32.0;
-    float g = g_hi * 8.0 + g_lo;
-    return vec3(r * (1.0 / 31.0), g * (1.0 / 63.0), b * (1.0 / 31.0));
-}
-)") + (indexed ? crk::kMapLookup : "vec2 map_block(vec2 b) { return b; }") + R"(
+)" CRK_BLOCK_DECODE_GLSL) + (indexed ? crk::kMapLookup : "vec2 map_block(vec2 b) { return b; }") + R"(
 vec3 rgb_at(float px, float inv_tx, float by, float qy, float xmax) {
     float x = clamp(floor(px), 0.0, xmax);
     float blkx = floor(x * 0.25);
@@ -998,6 +990,13 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
             if (!p_.map_updates || now_ms < refine_due_ms_)
                 return Stage::Idle;
             fresh = false;
+        } else if (map_banks() && !pacer_.share() && now_ms < refine_due_ms_) {
+            /* Budget refills can pay for isolated exact frames that make
+             * even stationary RGB565 colours flicker. Let the pan settle
+             * when changed tiles since the displayed frame would fit in
+             * just the indices of a full packed map. */
+            staged_.small_motion = m.bytes <= MapUpload::kIndices;
+            return stage_blocks(now_ms, true);
         }
     }
     if (fresh)
@@ -1238,7 +1237,8 @@ void VideoLayer::committed(bool ok, int64_t now_ms)
         else
             block_src_.assign(front_.begin(), front_.end());
         motion_.reset();   /* the packed frame is front_: nothing of it is left quiet */
-        refine_due_ms_ = now_ms + kRefineMs;
+        if (!s.small_motion)
+            refine_due_ms_ = now_ms + kRefineMs;
         packed_writes_++;
         front_pending_ = false;   /* buffer_stale_ stays: the atlas still needs a whole write */
         return;

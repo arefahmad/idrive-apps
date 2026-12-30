@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -124,8 +125,12 @@ struct Rig {
         svc.reset(new Service(&gpu, &port, sc));
         port.m = &svc->slots();
         std::string err;
-        if (!svc->start(&err))
+        if (!svc->start(&err)) {
             std::printf("start: %s\n", err.c_str());
+            svc.reset();
+            rmdir(dir.c_str());
+            std::exit(1);
+        }
         std::vector<uint64_t> scenes;
         for (const TargetSpec &t : sc.targets)
             scenes.push_back(t.scene_id);
@@ -280,10 +285,19 @@ static void clients(int64_t hours)
         lo.contend = true;
         lo.w = 256;
         lo.h = 128;
-        shown.effect(lo, eo);
+        const uint32_t map = shown.effect(lo, eo);
         lo.target = "panel";
         lo.visible = false;
-        hidden.effect(lo, eo);
+        const uint32_t panel = hidden.effect(lo, eo);
+        std::string map_state, panel_state;
+        shown.on_layer = [&](uint32_t ref, const std::string &state, const std::string &) {
+            if (ref == map)
+                map_state = state;
+        };
+        hidden.on_layer = [&](uint32_t ref, const std::string &state, const std::string &) {
+            if (ref == panel)
+                panel_state = state;
+        };
         int64_t asked = r.now;
         std::string status;
         asking.on_status = [&](const std::string &t) { status = t; };
@@ -309,10 +323,11 @@ static void clients(int64_t hours)
         }
         grew = g_live - start;
         ticks = r.ticks;
-        made = shown.connected() && hidden.connected() && status.find("map") != std::string::npos;
+        made = shown.connected() && hidden.connected() && map_state == "shown" && panel_state == "hidden" &&
+               status.find("map") != std::string::npos;
         r.clients.clear();
     });
-    ok("the clients connected and their layers made (the map's shown, the status answered)", made);
+    ok("clients connected, map layer shown, panel layer hidden and status answered", made);
     report("three idle clients", grew, by_hour, ticks);
     ok("idle with three clients: a day adds at most 4 KB", grew <= kSlack);
 }
@@ -351,7 +366,19 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     cld::log_name = "cluster-render";
     const std::string part = argc > 1 ? argv[1] : "all";
-    const int64_t hours = argc > 2 ? std::atoll(argv[2]) : 24;
+    if (argc > 3 || (part != "all" && part != "alone" && part != "clients" && part != "session")) {
+        std::fprintf(stderr, "usage: %s [all|alone|clients|session [HOURS]]\n", argv[0]);
+        return 2;
+    }
+    int64_t hours = 24;
+    if (argc > 2 && part != "session") {
+        char *end;
+        hours = std::strtoll(argv[2], &end, 10);
+        if (*end || hours <= 1 || hours > INT_MAX) {
+            std::fprintf(stderr, "HOURS must be a whole number above the one-hour warm-up\n");
+            return 2;
+        }
+    }
     if (part == "all" || part == "alone")
         alone(hours);
     if (part == "all" || part == "clients")

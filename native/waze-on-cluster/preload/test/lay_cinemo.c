@@ -54,7 +54,7 @@ static const struct ti_vmi2 other_ti = { TI_VMI, "11CinemoOther", 1, 2, { { &ifa
 static void *vtable[2 + SLOTS + 1];
 static unsigned char cbs[0xc8];
 static void *cb_ctx;
-static int state;                 /* 0 none, 1 initialising, 2 started */
+static _Atomic int state;         /* 0 none, 1 initialising, 2 started */
 
 /* what SetInitialInfoResponse got for the cluster */
 struct area { uint32_t w, h, x, y, sw, sh, sx, sy; };
@@ -141,6 +141,11 @@ static int update_view_area(void *self, const char *uuid, unsigned ms, unsigned 
     for (unsigned i = 0; i < n; i++)
         if (adj[i] != (index + i + 1) % (n + 1)) uva_adj_ok = 0;
     const char *env = getenv("WOC_TEST_LAY");
+    if (env && !strcmp(env, "adj")) {
+        static const uint32_t *first;
+        if (!first) first = adj;
+        fprintf(stderr, "adj %u %zu %s\n", index, n, adj == first ? "first" : "other");
+    }
     if (env && !strcmp(env, "refuse-select") && index == 2) return 5;
     return state == 2 ? 0 : 0xd;
 }

@@ -39,7 +39,8 @@ static int rigs;
 static const uint64_t kBox = 0x01000310, kGuide = 0x010004f1;
 
 struct SceneFixture {
-    std::string root, file;
+    std::string root;
+    cr::SceneOptions options;
     SceneFixture()
     {
         char tmpl[] = "/tmp/woc-scene-XXXXXX";
@@ -48,13 +49,22 @@ struct SceneFixture {
             std::exit(1);
         }
         root = tmpl;
-        file = root + "/design.scene";
-        std::ofstream(file) << "scene 0x010004f8\nnode plate -\npass main\n";
-        chmod(file.c_str(), 0644);
+        options.target = "panel";
+        options.file = root + "/design.scene";
+        std::ofstream(options.file) << "scene 0x010004f8\nnode plate -\npass main\n";
+        chmod(options.file.c_str(), 0644);
+        options.sha256 = {crs::sha256_file(options.file)};
+        options.layers = true;
+    }
+    void register_panel(crs::ServiceConfig &sc) const
+    {
+        sc.targets[1].scene_files = true;
+        sc.scene_files.root = root;
+        sc.scene_files.owner = getuid();
     }
     ~SceneFixture()
     {
-        unlink(file.c_str());
+        unlink(options.file.c_str());
         rmdir(root.c_str());
     }
 };
@@ -216,8 +226,14 @@ struct Rig {
         *with = false;
         if (!g || g->drawn().empty())
             return false;
-        for (const auto &kv : g->shown.buffers)
-            *with = *with || (kv.second.f == crs::TexFormat::R8 && kv.second.px == f);
+        for (const auto &q : g->shown.quads) {
+            const auto t = q.second.textures.find("u_image");
+            if (!q.second.visible || t == q.second.textures.end())
+                continue;
+            const auto b = g->shown.buffers.find(t->second);
+            if (b != g->shown.buffers.end() && b->second.f == crs::TexFormat::R8 && b->second.px == f)
+                *with = true;
+        }
         return true;
     }
 };
@@ -262,6 +278,27 @@ static void guide_hold()
 
 }
 
+static void poll_feeds(Rig &b, MapFeeds &feeds, const std::function<void()> &observe = {})
+{
+    for (int round = 0; round < 400; round++) {
+        std::vector<pollfd> fds;
+        const size_t first = b.svc->poll_fds(&fds);
+        const int n = ::poll(fds.data(), fds.size(), 0);
+        b.port.tick(b.now);
+        b.svc->after_poll(fds, first, b.now);
+        const bool pending = (feeds.cluster() && feeds.cluster()->wants_write()) ||
+                             (feeds.hud_feed() && feeds.hud_feed()->wants_write());
+        const bool busy = feeds.scaling_busy();
+        if (busy)
+            usleep(1000);
+        feeds.poll(b.now);
+        if (observe)
+            observe();
+        if (round > 0 && n <= 0 && !pending && !busy)
+            break;
+    }
+}
+
 /* The app's Off (MapFeeds on neither), as the app sends it: from the cluster
  * alone the cluster off; from both each off. Off releases the map's slot and
  * the turn box's hold, so the stock map and box show again, and the HUD's
@@ -292,22 +329,10 @@ static void show_off()
                 spare[(size_t)(t / 65) % 1088] ^= 0x80;
                 feeds.offer(&spare, (uint64_t)b.now, b.now);
             }
-            for (int round = 0; round < 400; round++) {
-                std::vector<pollfd> fds;
-                const size_t first = b.svc->poll_fds(&fds);
-                const int n = ::poll(fds.data(), fds.size(), 0);
-                b.port.tick(b.now);
-                b.svc->after_poll(fds, first, b.now);
-                const bool pending = (feeds.cluster() && feeds.cluster()->wants_write()) || (feeds.hud_feed() && feeds.hud_feed()->wants_write());
-                const bool busy = feeds.scaling_busy();
-                if (busy)
-                    usleep(1000);
-                feeds.poll(b.now);
+            poll_feeds(b, feeds, [&] {
                 for (int i = 0; i < 4; i++)
                     asked = asked || b.svc->slots().requested(i);
-                if (round > 0 && n <= 0 && !pending && !busy)
-                    break;
-            }
+            });
         }
     };
     const auto status_of = [&](uint64_t slot, uint64_t content) -> int {
@@ -492,21 +517,14 @@ static void hosting()
     const SceneFixture scene;
     const std::vector<uint8_t> f = atlas(3), f2 = atlas(4);
     Rig r;
-    r.sc.targets[1].scene_files = true;
-    r.sc.scene_files.root = scene.root;
-    r.sc.scene_files.owner = getuid();
+    scene.register_panel(r.sc);
     r.start();
     r.pump(2000, &f);
     ok("hosting: the map shown on its own target", r.st().state == "showing" && r.st().target == "map" && !r.st().hosted);
 
     cr::Client design("design", r.path);
     r.other = &design;
-    cr::SceneOptions so;
-    so.target = "panel";
-    so.file = scene.file;
-    so.sha256 = {crs::sha256_file(scene.file)};
-    so.layers = true;
-    const uint32_t sc = design.scene(so);
+    const uint32_t sc = design.scene(scene.options);
     r.pump(500, &f);
     cr::Host h = map_host();
     design.host(sc, h);
@@ -576,19 +594,32 @@ static void hosting()
     fc.rect = MapRect{272, 120, 544, 240};
     r.feed.reset(new MapFeed(fc));
     r.feed->set_stream(true, false, Picture::Shown);
-    const uint32_t sc2 = design.scene(so);
+    const uint32_t sc2 = design.scene(scene.options);
     r.pump(500, &f);
     cr::Host whole;
     whole.target = "map";
     whole.x = 700; whole.y = 160; whole.w = 544; whole.h = 240;   /* the map target, half size, no src: all of it */
     design.host(sc2, whole);
-    r.pump(2500, &f);
+    std::vector<uint8_t> colour = f;
+    for (size_t i = 1088 * 480; i < colour.size(); i++)
+        colour[i] = (uint8_t)(i / 7);
+    r.pump(2500, &colour);
+    /* Both the picture and the side-by-side U and V rows shrink four to one on each axis. */
+    std::vector<uint8_t> scaled(272 * (120 + 60));
+    for (int y = 0; y < 180; y++)
+        for (int x = 0; x < 272; x++) {
+            unsigned sum = 0;
+            for (int dy = 0; dy < 4; dy++)
+                for (int dx = 0; dx < 4; dx++)
+                    sum += colour[(4 * y + dy) * 1088 + 4 * x + dx];
+            scaled[y * 272 + x] = (uint8_t)((sum + 8) / 16);
+        }
     const crs::Layer *placed = r.map_layer();
     ok("a map smaller than the host's src: the half-size map at its place in the rect (836,220 272x120), "
        "its frame scaled to that",
        r.st().hosted && placed && placed->params.rect.x == 836 && placed->params.rect.y == 220 &&
            placed->params.rect.w == 272 && placed->params.rect.h == 120 &&
-           r.drawing("panel", f, &with));
+           r.drawing("panel", scaled, &with) && with);
 
     /* A host whose place cannot be drawn: the map stays on its own target,
      * never nowhere. */
@@ -781,9 +812,7 @@ static void hosted_wake()
     const std::vector<uint8_t> f = atlas(5), f2 = atlas(6);
     Rig r;
     r.feed.reset();
-    r.sc.targets[1].scene_files = true;
-    r.sc.scene_files.root = scene.root;
-    r.sc.scene_files.owner = getuid();
+    scene.register_panel(r.sc);
     r.start();
     FeedConfig fc;
     fc.socket = r.path;
@@ -822,12 +851,7 @@ static void hosted_wake()
         }
     };
     pump(1000, &f);
-    cr::SceneOptions so;
-    so.target = "panel";
-    so.file = scene.file;
-    so.sha256 = {crs::sha256_file(scene.file)};
-    so.layers = true;
-    const uint32_t sc = design.scene(so);
+    const uint32_t sc = design.scene(scene.options);
     pump(500, &f);
     cr::Host h = map_host();
     design.host(sc, h);
@@ -837,9 +861,16 @@ static void hosted_wake()
     pump(200, nullptr);   /* the worker's last frame taken, the next one due */
     spare = f2;
     feeds.offer(&spare, (uint64_t)r.now, r.now);
-    ok("hosted cluster map: a frame with its worker signals its scale_fd without 5 ms polling",
-       feeds.cluster()->scaling_busy() && feeds.cluster()->scale_fd() >= 0 &&
-           feeds.wake_in_ms(r.now) != MapFeed::kScaleWaitMs);
+    std::vector<pollfd> fds;
+    const size_t first = feeds.poll_fds(&fds);
+    const int fd = feeds.cluster()->scale_fd();
+    const auto worker = std::find_if(fds.begin() + first, fds.end(), [fd](const pollfd &p) { return p.fd == fd; });
+    const bool ready = feeds.cluster()->scaling_busy() && feeds.wake_in_ms(r.now) != MapFeed::kScaleWaitMs &&
+                       fd >= 0 && worker != fds.end() && ::poll(&*worker, 1, 2000) == 1 && (worker->revents & POLLIN);
+    ok("hosted cluster map: the registered worker wakes poll without 5 ms polling", ready);
+    if (!ready)
+        return;
+    feeds.poll(r.now, fds, first);
     pump(500, nullptr);
     bool with = false;
     ok("hosted cluster map: that frame's part drawn", r.drawing("panel", crop_of(f2, 264, 40, 560, 400), &with) && with);
@@ -857,9 +888,7 @@ static void vpp_hosting()
     const SceneFixture scene;
     const std::vector<uint8_t> f = atlas(5), f2 = atlas(6), f3 = atlas(7);
     Rig r;
-    r.sc.targets[1].scene_files = true;
-    r.sc.scene_files.root = scene.root;
-    r.sc.scene_files.owner = getuid();
+    scene.register_panel(r.sc);
     r.start();
     FeedConfig fc;
     fc.socket = r.path;
@@ -872,12 +901,7 @@ static void vpp_hosting()
 
     cr::Client design("design", r.path);
     r.other = &design;
-    cr::SceneOptions so;
-    so.target = "panel";
-    so.file = scene.file;
-    so.sha256 = {crs::sha256_file(scene.file)};
-    so.layers = true;
-    const uint32_t sc = design.scene(so);
+    const uint32_t sc = design.scene(scene.options);
     r.pump(500, &f);
     cr::Host h = map_host();
     design.host(sc, h);
@@ -1012,21 +1036,7 @@ static void hud_and_cluster_share()
                     spare[i] = (uint8_t)((i / 5 + seed * 17) & 0xff);
                 feeds.offer(&spare, (uint64_t)b.now, b.now);
             }
-            for (int round = 0; round < 400; round++) {
-                std::vector<pollfd> fds;
-                const size_t first = b.svc->poll_fds(&fds);
-                const int n = ::poll(fds.data(), fds.size(), 0);
-                b.port.tick(b.now);
-                b.svc->after_poll(fds, first, b.now);
-                const bool pending = (feeds.cluster() && feeds.cluster()->wants_write()) ||
-                                     (feeds.hud_feed() && feeds.hud_feed()->wants_write());
-                const bool busy = feeds.scaling_busy();
-                if (busy)
-                    usleep(1000);
-                feeds.poll(b.now);
-                if (round > 0 && n <= 0 && !pending && !busy)
-                    break;
-            }
+            poll_feeds(b, feeds);
         }
     };
     const auto video = [&](int target) -> const crs::VideoLayer * {
@@ -1128,9 +1138,7 @@ static void always_packed_map()
     const SceneFixture scene;
     {
         Rig r;
-        r.sc.targets[1].scene_files = true;
-        r.sc.scene_files.root = scene.root;
-        r.sc.scene_files.owner = getuid();
+        scene.register_panel(r.sc);
         r.start();
         FeedConfig fc;
         fc.socket = r.path;
@@ -1142,12 +1150,7 @@ static void always_packed_map()
         r.pump(1000, &f1);
         cr::Client design("design", r.path);
         r.other = &design;
-        cr::SceneOptions so;
-        so.target = "panel";
-        so.file = scene.file;
-        so.sha256 = {crs::sha256_file(scene.file)};
-        so.layers = true;
-        const uint32_t sc = design.scene(so);
+        const uint32_t sc = design.scene(scene.options);
         r.pump(500, &f1);
         cr::Host h = map_host();
         design.host(sc, h);
@@ -1822,21 +1825,7 @@ static void unseen_map()
                 spare[(seq++) % 1088] ^= 0x80;   /* a moving map: each frame another picture */
                 feeds.offer(&spare, (uint64_t)b.now, b.now);
             }
-            for (int round = 0; round < 400; round++) {
-                std::vector<pollfd> fds;
-                const size_t first = b.svc->poll_fds(&fds);
-                const int n = ::poll(fds.data(), fds.size(), 0);
-                b.port.tick(b.now);
-                b.svc->after_poll(fds, first, b.now);
-                const bool pending = (feeds.cluster() && feeds.cluster()->wants_write()) ||
-                                     (feeds.hud_feed() && feeds.hud_feed()->wants_write());
-                const bool busy = feeds.scaling_busy();
-                if (busy)
-                    usleep(1000);
-                feeds.poll(b.now);
-                if (round > 0 && n <= 0 && !pending && !busy)
-                    break;
-            }
+            poll_feeds(b, feeds);
         }
     };
     const auto frames_on = [&](const char *target) {
@@ -2583,21 +2572,7 @@ int main()
                     feeds.offer(&bspare, (uint64_t)b.now, b.now);
                 }
             }
-            for (int round = 0; round < 400; round++) {
-                std::vector<pollfd> fds;
-                const size_t first = b.svc->poll_fds(&fds);
-                const int n = ::poll(fds.data(), fds.size(), 0);
-                b.port.tick(b.now);
-                b.svc->after_poll(fds, first, b.now);
-                const bool pending = (feeds.cluster() && feeds.cluster()->wants_write()) || (feeds.hud_feed() && feeds.hud_feed()->wants_write());
-                const bool busy = feeds.scaling_busy();
-                if (busy)
-                    usleep(1000);
-                feeds.poll(b.now);
-                hud_asked = hud_asked || b.svc->slots().requested(2);
-                if (round > 0 && n <= 0 && !pending && !busy)
-                    break;
-            }
+            poll_feeds(b, feeds, [&] { hud_asked = hud_asked || b.svc->slots().requested(2); });
         }
     };
     const auto layer_on = [&](int target) -> const crs::Layer * {

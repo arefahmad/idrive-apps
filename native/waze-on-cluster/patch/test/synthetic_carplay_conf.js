@@ -8,7 +8,7 @@
  * base URL; program headers, a build-id note and an .eh_frame_hdr search
  * table.
  *
- *   build({ padding, oneArgCtor, duplicateConverter, noStoreCall, noConfPath, noSink, noBuildId })
+ *   build({ padding, oneArgCtor, duplicateConverter, noStoreCall, noConfPath, noSink, noBuildId, alternate })
  *     -> { buf, at: the offsets the locator should report }
  */
 'use strict';
@@ -62,6 +62,25 @@ function build(o) {
     fn('ctor'); lea(0x48, 0x0d, 's.ctor'); if (!o.noStoreCall) call('store'); b(0xc3);
     if (o.oneArgCtor) { fn('ctor1'); lea(0x48, 0x0d, 's.ctor1'); b(0xc3); }
     fn('sinkUser'); if (!o.noSink) lea(0x48, 0x35, 's.avb'); b(0xc3);
+    if (o.alternate) {
+        fn('check');
+        b(0x83, 0xbf); u32(0x428); b(2);
+        label('load'); b(0x0f, 0xb6, 0x87); u32(0x110);
+        b(0x74); rel('variant', 1);
+        b(0x84, 0xc0, 0x75); rel('wifi', 1);
+        label('exit'); b(0xc3);
+        while (pc < labels.check + 44) b(0x90);
+        label('wifi'); b(0x83, 0xfe, 1, 0x0f, 0x96, 0xc0, 0x22, 0x87); u32(0x41e);
+        b(0xeb); rel('exit', 1);
+        b(0x90, 0x90);
+        label('variant'); b(0x83, 0xfe, 1, 0x0f, 0x96, 0xc2, 0x21, 0xd0, 0xeb); rel('exit', 1);
+        fn('handler'); call('check'); lea(0x48, 0x35, 's.refusal'); b(0xc3);
+        fn('builder'); call('check'); b(0x84, 0xc0, 0x75, 1, 0xc3, 0xc3);
+        fn('setup'); lea(0x48, 0x35, 's.setup'); b(0xc3);
+        fn('collect'); call('builder'); call('setup'); b(0xc3);
+        str('s.setup', 'void base::config::ConfigCollector::setupDisplaysConfiguration(utils::cinemo::CinemoCarPlayInfoWrapper::Ptr&)');
+        str('s.refusal', 'Head-Unit does not support Alternate Displays feature.');
+    }
     fn('last'); b(0xc3);
     if (pc > DATA) throw new Error('synthetic code overruns its segment');
 
@@ -79,28 +98,15 @@ function build(o) {
     pd += 12 + starts.length * 8;
     if (pd > SIZE) throw new Error('synthetic data overruns its segment');
 
-    fixes.forEach(function (f) {
-        var v = f.base ? va(labels[f.target]) - va(labels[f.base]) : va(labels[f.target]) - va(f.next);
-        if (f.size === 1) buf.writeInt8(v, f.at); else buf.writeInt32LE(v, f.at);
-    });
-
-    buf.writeUInt32BE(0x7f454c46, 0); buf[4] = 2; buf[5] = 1; buf[6] = 1;
-    buf.writeUInt16LE(3, 16); buf.writeUInt16LE(62, 18); buf.writeUInt32LE(1, 20);
-    buf.writeUInt32LE(64, 32); buf.writeUInt16LE(64, 52); buf.writeUInt16LE(56, 54);
     var ph = [[1, 5, 0, codeVa, DATA], [1, 4, DATA, dataVa, SIZE - DATA], [4, 4, note, va(note), 36],
               [0x6474e550, 4, labels.eh, va(labels.eh), 12 + starts.length * 8]];
-    buf.writeUInt16LE(ph.length, 56);
-    ph.forEach(function (p, i) {
-        var at = 64 + i * 56;
-        buf.writeUInt32LE(p[0], at); buf.writeUInt32LE(p[1], at + 4);
-        buf.writeUInt32LE(p[2], at + 8); buf.writeUInt32LE(p[3], at + 16); buf.writeUInt32LE(p[3], at + 24);
-        buf.writeUInt32LE(p[4], at + 32); buf.writeUInt32LE(p[4], at + 40);
-    });
+    require('./synthetic_elf.js')(buf, fixes, labels, va, ph);
     return {
         buf: buf,
         at: {
             id: buf.toString('hex', note + 16, note + 36),
             slot: labels['conv.table'] + 28, slotVa: va(labels['conv.table'] + 28),
+            load: labels.load, handler: labels.handler, builder: labels.builder, collect: labels.collect,
             ctor: labels.ctor, store: labels.store, avb: labels['s.avb'],
         },
     };

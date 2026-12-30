@@ -328,6 +328,11 @@ function headUnitRefused(conflict) {
     return /^not supported on this car \(head unit:/.test(conflict || '');
 }
 
+/* Older tools signal a native map only through the patch conflict. */
+function builtIn(ps) {
+    return !!(ps && (ps.built_in || /^built in on this cluster/.test(ps.conflict || '')));
+}
+
 /* A conflict no Patch can get past: a head unit that refuses our parts or
  * has no Android Auto, a cluster coding the patch is not made for (or one
  * that streams the map itself, built in), a build whose edit sites the
@@ -427,10 +432,8 @@ class WazeClusterControl extends EventEmitter {
         this._bootIdPath = o.bootIdPath || BOOT_ID_PATH;
         this._zoomSettleMs = o.zoomSettleMs != null ? o.zoomSettleMs : ZOOM_SETTLE_MS;
         this._lastPatchCmd = 'apply';
-        this._restartRequested = false;   /* a restart was asked for; waiting for the unit to go down */
         this._wakeTimer = null;
         this._forget();
-        this.captureState = { state: 'unavailable' };
         this.renderStatus = null;   /* the render tool's last status while connected */
         this._turnCardAsked = null; /* the position asked for, until the render confirms it */
         this._turnCardSizeAsked = null; /* the size asked for, until the render confirms it */
@@ -461,16 +464,15 @@ class WazeClusterControl extends EventEmitter {
         /* a new connection's status decides: an asked change it never answered is dropped */
         const reset = () => {
             this.renderStatus = null;
-            this._askedShownOn = null;
+            this._dropAsked();
             this._turnCardAsked = null;
             this._turnCardSizeAsked = null;
-            this._clearAskedHud();
             this.emit('change');
         };
         this.render.on('connect', reset);
         this.render.on('close', reset);
         this.patch.on('connect', () => { this._forget(); this.emit('change'); });
-        this.patch.on('close', () => { this._forget(); this._restartRequested = false; this.emit('change'); });
+        this.patch.on('close', () => { this._forget(); this.emit('change'); });
     }
 
     /* target() -> {profile, own} for the driver profile's settings a map
@@ -577,16 +579,14 @@ class WazeClusterControl extends EventEmitter {
 
     /* Close both; the tools keep running. */
     close() {
-        clearTimeout(this._askedPosTimer);
+        this._dropAsked();
         clearTimeout(this._turnCardExample);
         this._turnCardExample = null;
-        this._askedPos = null;
         this._turnCardAsked = null;
         this._turnCardSizeAsked = null;
         this._stored = null;
         this._isOpen = false;
         this._storedShown(null, true);
-        this._clearAskedHud();
         this.render.close();
         this.patch.close();
         this.renderStatus = null;
@@ -607,8 +607,7 @@ class WazeClusterControl extends EventEmitter {
      * restart, or a restart was asked for: no other is taken. */
     busy() {
         const ps = this.patchStatus;
-        return this._restartRequested || !!(ps && (ps.busy || ps.state === 'busy' || (ps.aa && ps.aa.state === 'busy') ||
-            (ps.restart && ps.restart.state === 'restarting')));
+        return this.restartRequested() || !!(ps && (ps.busy || ps.state === 'busy' || (ps.aa && ps.aa.state === 'busy')));
     }
 
     /* ---- CarPlay ---- */
@@ -654,8 +653,8 @@ class WazeClusterControl extends EventEmitter {
     /* A choice goes to the render and is saved by patchd, for the driver
      * profile's settings in effect: both connected, the profile settled. */
     canChooseShownOn() {
-        const conflict = this.patchStatus && this.patchStatus.conflict;
-        if (this.native() && conflict && !/^built in on this cluster/.test(conflict)) return false;
+        const ps = this.patchStatus;
+        if (this.native() && ps && ps.conflict && !builtIn(ps)) return false;
         return this.render.connected() && this.connectedPatch() && this.shownOn() !== null && !!this._writeTarget();
     }
 
@@ -949,9 +948,7 @@ class WazeClusterControl extends EventEmitter {
     }
 
     _mapState() {
-        /* iDrive 8 coded for its IC box (built in): the cluster shows CarPlay's map without a patch */
-        const ps = this.patchStatus, builtIn = !!(ps && /^built in on this cluster/.test(ps.conflict || ''));
-        if ((!(this.native() && builtIn) && !this._inEffect.carplay && !this._inEffect.androidAuto) || this.clusterOn() === false) {
+        if ((!(this.native() && builtIn(this.patchStatus)) && !this._inEffect.carplay && !this._inEffect.androidAuto) || this.clusterOn() === false) {
             return t('Off');
         }
         if (this.render.link !== 'up') {
@@ -1167,13 +1164,14 @@ class WazeClusterControl extends EventEmitter {
         return !!(rs && rs.guide_disabled === 1);
     }
 
-    /* Flips the turn box's setting; the render's next status shows it.
-     * Nothing while it is unavailable. */
+    canToggleGuidance() {
+        return this.hideGuidance() !== null && !this.guidanceUnavailable() && this.clusterOn() !== false;
+    }
+
     toggleGuidance() {
-        const hide = this.hideGuidance();
-        if (hide !== null && !this.guidanceUnavailable()) {
-            this.render.send({ cmd: 'guide', hide: hide ? 0 : 1 });
-        }
+        if (!this.canToggleGuidance()) return false;
+        this.render.send({ cmd: 'guide', hide: this.hideGuidance() ? 0 : 1 });
+        return true;
     }
 
     /* ---- Android Auto ---- */
@@ -1446,7 +1444,8 @@ class WazeClusterControl extends EventEmitter {
     }
 
     restartRequested() {
-        return this._restartRequested;
+        const r = this.patchStatus && this.patchStatus.restart;
+        return this._restartRequested || !!(r && r.state === 'restarting');
     }
 
     /* Minutes until the restart limit takes a request again, or 0. */
@@ -1465,7 +1464,7 @@ class WazeClusterControl extends EventEmitter {
      * when there is nothing to say. */
     restartText() {
         const r = (this.patchStatus && this.patchStatus.restart) || {};
-        if (this._restartRequested || r.state === 'restarting') {
+        if (this.restartRequested()) {
             return t('Restart: {0}', t('In progress'));
         }
         const wait = this._restartWaitMin();
@@ -1487,7 +1486,7 @@ class WazeClusterControl extends EventEmitter {
 
     /* ---- capture ---- */
     canCapture() {
-        return this.connectedPatch() && !this._restartRequested && this.captureState.state !== 'closing';
+        return this.connectedPatch() && !this.restartRequested() && this.captureState.state !== 'closing';
     }
 
     capturing() {
@@ -1584,6 +1583,8 @@ class WazeClusterControl extends EventEmitter {
 
     /* No status from patchd: no patch known in effect, no turn card asked for. */
     _forget() {
+        this.captureState = { state: 'unavailable' };
+        this._restartRequested = false;
         this.ownSettings = null;    /* unknown */
         this._inFlight = 0;         /* map settings sent and not yet answered */
         this.patchStatus = null;     /* the patch daemon's last status while connected */
@@ -1704,9 +1705,7 @@ class WazeClusterControl extends EventEmitter {
             }
             this.emit('change');
         } else if (msg.ev === 'reboot-reply') {
-            /* A refused or failed request clears the asked flag; the status
-             * that follows says why. A taken one leaves it set until the unit
-             * restarts. */
+            /* A failed request's reason comes in the status that follows. */
             if (!msg.ok) {
                 this._restartRequested = false;
             }

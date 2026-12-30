@@ -122,7 +122,8 @@ var r2 = L.compile({ a: { declared: [WIDE], runtime: [WIDE] } });
 ok('compile: a runtime layout of a declared name refused', r2.ids.length === 1 && r2.refusals[0].id === 'a/wide');
 function many(prefix, n) {
     var out = [];
-    for (var i = 0; i < n; i++) out.push({ name: prefix + i, w: 64 + 2 * (i % 929), h: 32 + 2 * Math.floor(i / 929), safe: { w: 8, h: 16, x: 0, y: 0 } });
+    for (var i = 0; i < n; i++) out.push({ name: prefix + i, w: 64 + 4 * (i % 465), h: 32 + 2 * Math.floor(i / 465), safe: { w: 8, h: 16, x: 0, y: 0 } });
+    ok('compile: all ' + n + ' input layouts are valid', out.every(function (l) { return L.validate('b', l) === null; }));
     return out;
 }
 var full = L.compile({ b: { declared: many('l', 5), runtime: [] } }, 3);
@@ -268,6 +269,8 @@ fs.writeFileSync(path.join(catPath, 'x'), '');
 var failedWhy = lay.setRuntime('com.ex.rt', 'app', [ROUND]);
 ok('runtime: a catalogue that cannot be written: the error, the previous runtime layouts kept',
    /could not be written/.test(failedWhy || '') && lay.owners['com.ex.rt'].runtime.map(function (l) { return l.name; }).join(',') === 'wide', failedWhy);
+ok('a restart after catalogue failure keeps the accepted registration',
+   u.layouts().owners['com.ex.rt'].runtime[0].name === 'wide');
 fs.unlinkSync(path.join(catPath, 'x'));
 fs.rmdirSync(catPath);
 fs.writeFileSync(catPath, catText);
@@ -396,9 +399,13 @@ var ownersPath = path.join(f.wocRoot, 'layout-owners.json'), ownersText = fs.rea
 fs.unlinkSync(ownersPath);
 fs.mkdirSync(ownersPath);
 fs.writeFileSync(path.join(ownersPath, 'x'), '');
+var changed = false;
+lf.onChange = function () { changed = true; };
 var fwhy = lf.setRuntime('m.app', 'app', [WIDE]);
 ok('the owners file failing: the error, the owners before kept', /owners file could not be written/.test(fwhy || '') &&
    lf.owners['m.app'].runtime.map(function (l) { return l.name; }).join(',') === 'round', fwhy);
+ok('owners write failure leaves the published catalogue unchanged without notifying listeners',
+   f.ids().join(',') === 'm.app/round' && lf.list().catalogue.layouts.join(',') === 'm.app/round' && !changed);
 fs.unlinkSync(path.join(ownersPath, 'x'));
 fs.rmdirSync(ownersPath);
 fs.writeFileSync(ownersPath, ownersText);

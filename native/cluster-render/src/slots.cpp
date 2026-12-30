@@ -782,25 +782,6 @@ void SlotManager::drop_scene(int i)
     status_gen_++;
 }
 
-void SlotManager::republish(int i, int64_t now_ms)
-{
-    const TargetSpec &spec = specs_[i];
-    Target &t = t_[i];
-    log_info("target %s: its scene file replaced: scene 0x%llx published again in place, the slot kept",
-             spec.name.c_str(), (unsigned long long)spec.scene_id);
-    scenes_->unpublish(spec);
-    subs_[spec.scene_id] = Subscribers();   /* its renderer subscribes again */
-    t.scene_ms = now_ms;
-    status_gen_++;
-    std::string err;
-    if (scenes_->publish(spec, &err))
-        return;
-    t.scene = false;
-    subs_.erase(spec.scene_id);
-    take_down(i, now_ms);
-    wait(i, Holder::None, true, "scene: " + err, now_ms);
-}
-
 void SlotManager::unpublish_all()
 {
     for (size_t i = 0; i < t_.size(); i++)
@@ -911,18 +892,23 @@ bool SlotManager::prepare(int i, int64_t now_ms)
     return true;
 }
 
-void SlotManager::acquire(int i, int64_t now_ms)
+bool SlotManager::prepare_scene(int i, int64_t now_ms, bool preload)
 {
-    Target &t = t_[i];
-    const TargetSpec &spec = specs_[i];
-    if (scene_busy(i)) {
+    if (scene_busy(i) || (preload && scene_wanted(i))) {
         set(i, TargetState::Waiting, Holder::None, "scene id in use by another target", now_ms, now_ms);
-        return;
+        return false;
     }
     preparing_ = i;
     const bool prepared = prepare(i, now_ms);
     preparing_ = -1;
-    if (!prepared)
+    return prepared;
+}
+
+void SlotManager::acquire(int i, int64_t now_ms)
+{
+    Target &t = t_[i];
+    const TargetSpec &spec = specs_[i];
+    if (!prepare_scene(i, now_ms, false))
         return;
     t.requested = true;
     t.remapped = false;
@@ -946,14 +932,7 @@ void SlotManager::load(int i, int64_t now_ms)
 {
     Target &t = t_[i];
     const TargetSpec &spec = specs_[i];
-    if (scene_busy(i) || scene_wanted(i)) {
-        set(i, TargetState::Waiting, Holder::None, "scene id in use by another target", now_ms, now_ms);
-        return;
-    }
-    preparing_ = i;
-    const bool prepared = prepare(i, now_ms);
-    preparing_ = -1;
-    if (!prepared)
+    if (!prepare_scene(i, now_ms, true))
         return;
     log_info("target %s: a layer has preload 1: fetching scene 0x%llx, not mapping it", spec.name.c_str(),
              (unsigned long long)spec.scene_id);
@@ -1840,29 +1819,22 @@ void SlotManager::tick(int64_t now_ms)
         if (holding && (t.wanted || loads(i)))
             poll_slots = true;
 
-        /* A scene file came or went: published again, the stale scene
-         * shown until then while nothing wants the target (its linger). */
+        /* Unpublishing drops the display's fetch and mapping. Release
+         * first and keep tracking the old renderer until it unsubscribes.
+         * An unwanted request keeps its scene through the linger. */
         if (t.scene && (!t.requested || t.wanted) && scenes_->stale(spec)) {
-            log_info("target %s: a scene file came or went: its scene goes and is published again", spec.name.c_str());
             if (t.requested || t.kept || t.loaded) {
+                /* The same target still contends for the slot. Keep its
+                 * ladder, take-over spacing and not-ready retries across
+                 * file changes. */
+                take_down(i, now_ms);
                 loss_hint_ = "scene file changed";
-                release(i, now_ms);
+                set(i, TargetState::Idle, Holder::None, "", now_ms);
+                loss_hint_.clear();
             }
-            loss_hint_.clear();
-            drop_scene(i);
-        } else if (t.scene && scenes_->outdated(spec)) {
-            if (t.requested) {
-                republish(i, now_ms);
-            } else {
-                if (t.kept) {
-                    take_down(i, now_ms);
-                    set(i, TargetState::Waiting, Holder::None, "slot locked", now_ms, now_ms);
-                } else if (t.loaded) {
-                    take_down(i, now_ms);
-                    set(i, TargetState::Idle, Holder::None, "", now_ms);
-                }
+            t.fresh_retry = false;
+            if (settled(i, now_ms))
                 drop_scene(i);
-            }
         }
         const TargetState s = t.status.state;
 

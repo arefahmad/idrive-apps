@@ -139,8 +139,10 @@
  *                                   (capture-reply to the asker; every client gets
  *                                   ev capture, also once a second)
  *   patchd -> app  {"ev":"status","state":...,"panel":...,"mode":...,"res":...,"safe":...,"reason":...,"carplay":...,
- *                   "pending":...,"conflict":...,"removable":...,"busy":...,"restart":...,"aa":...}
+ *                   "pending":...,"conflict":...,"built_in":...,"removable":...,"busy":...,"restart":...,"aa":...}
  *                    state: original | patched | unknown | busy | error
+ *                    built_in: a native map is possible even with the
+ *                    alternate display patch off
  *                    removable: Remove patch would change carplay now (a
  *                    patch of ours on disk, waiting for a restart or not);
  *                    aa.removable the same for aapd and aapd.conf
@@ -194,7 +196,7 @@
  *                    supported on this car (head unit: ...)"; a binary the
  *                    patcher cannot patch (an edit site not found or not
  *                    verified: "not patchable: ..."), one something else
- *                    modified, a cluster coding other than high_4_1
+ *                    modified, a cluster coding without a matching patch
  *                    (coding.js codingRefusal: "built in on this cluster
  *                    (...)" for ic_box_high and ic_box_mid, "not supported
  *                    on this car (kombi nicht_aktiv: ...)", "not supported
@@ -718,6 +720,7 @@ var CARPLAY_MARKERS = [
     'Not all required properties present',                         /* ConfigCollector waiting */
     'configInitialized',                                            /* start() about to run */
     'setupDisplaysConfiguration',                                  /* the /info advert builder */
+    'ConfigCollector::setProvisioning', 'Wifi channel changed to:',
     'Kombi variant is =',                                           /* Edit 1 took effect */
     'Head-Unit does not support Alternate Displays feature.',       /* patch not active */
     'Adding display:',                                              /* 2 = alt display advertised */
@@ -851,7 +854,7 @@ function writePending(t, action, run, extra) {
 /* The CarPlay state the edit lines of a patcher status say (status or
  * overlay): {state, mode, reason, res, safe, mapurl, panel, ours}. */
 function editState(text, known) {
-    var variant = /^variant:\s+PATCHED -> IC_(HIGH|MID)/m.exec(text);
+    var variant = /^(?:variant|alternate):\s+PATCHED -> IC_(HIGH|MID)/m.exec(text);
     var redirect = /^sink:\s+REDIRECTED -> (\S+)/m.exec(text);
     var sinkRedirected = !!redirect;
     var sinkOriginal = /^sink:\s+ORIGINAL/m.test(text);
@@ -915,7 +918,7 @@ function statKey(files) {
 function statusStatKey(t) {
     var ip = inmem.paths(t.name);
     var files = [t.target, t.target + '.woc-orig', record.recordPath(t.target), t.pending,
-        ip.record, ip.plan, ip.env, ip.result, ip.err];
+        ip.record, ip.plan, ip.env, ip.result, ip.armError];
     if (t === AA) {
         files.push(AAPD_CONF, AAPD_CONF + '.woc-orig', AA_DPI_FILE, AA_CARD_FILE, AA_CROP_ENV);
         if (ip.copies && ip.copies[0]) files.push(ip.copies[0].state, ip.copies[0].run);
@@ -1067,6 +1070,8 @@ function readState(cb, fresh, low) {
         var restorable = /^restorable:\s+yes$/m.test(text);
         var backup = /^backup:\s+(\S+)/m.exec(text);
         var coding = codingOf((/^coding:\s+(.*)$/m.exec(text) || [])[1]);
+        var builtIn = /^alternate:\s+ORIGINAL$/m.test(text);
+        var cc = builtIn ? null : codingConflict(coding);
         var foreign = /^foreign:\s+yes$/m.test(text);
         var hasBackup = !!backup && backup[1] !== 'none';
         /* Our backup beside another build: one by its build-id is a car
@@ -1095,7 +1100,7 @@ function readState(cb, fresh, low) {
         var hu = headUnit.refused();
         var conflict = hu ? notSupported(hu)
             : err && !text ? 'carplay status unreadable: ' + err.message
-            : codingConflict(coding) || (
+            : cc || (
                   other && !replaced ? 'carplay is another build than our backup'
                 : !known ? 'not patchable' + (unknownWhy ? ': ' + unknownWhy[1] : '')
                 : !hasBackup && !pristine ? 'carplay was modified by something else'
@@ -1107,7 +1112,7 @@ function readState(cb, fresh, low) {
         if (pending) { state = 'unknown'; mode = null; reason = pending.reason; carplay = 'deferred'; }
         var st = { state: state, panel: es.panel, mode: mode, res: res, safe: safe, safeDefault: es.safeDefault, mapurl: mapurl, reason: reason, carplay: carplay,
                         pending: pending ? pending.action || 'apply' : null, pendingBy: pending ? pending.by : null,
-                        conflict: conflict, coding: coding, binary: binary, known: known, backup: hasBackup, restorable: restorable, recovered: recovered(TARGET),
+                        conflict: conflict, codingConflict: cc, coding: coding, builtIn: builtIn, binary: binary, known: known, backup: hasBackup, restorable: restorable, recovered: recovered(TARGET),
                         otherBuild: !!other, replaced: replaced,
                         ours: es.ours, foreign: foreign, unreadable: !!(err && !text),
                         complete: !err && /^end:\s+complete$/m.test(text), _pid: 0 };
@@ -1179,10 +1184,16 @@ function inmemOverlay(t, st, low, cb) {
             var es = t.overlayState(text);
             Object.keys(es.show).forEach(function (k) { st[k] = es.show[k]; });
             st.removable = true;
-            st.conflict = headUnit.refused() ? notSupported(headUnit.refused()) : codingConflict(st.coding, t) || foreignStart(t);
+            st.conflict = headUnit.refused() ? notSupported(headUnit.refused()) : st.codingConflict || foreignStart(t);
             var res = inmem.result(t.name);
             var running = runsPatch(t, pid, mem);
-            if (!running && !inmem.armed(t.name)) {
+            /* On iDrive 8 both codings are supported, but they need
+             * different edits even if the old plan is still running. */
+            var planned = t === CP && require('./coding.js').plannedFor(cur);
+            if (planned && !st.conflict && st.coding && planned !== st.coding) {
+                st.state = 'unknown'; st.mode = null; st.reason = null; st[t.svc] = null; st.pending = null;
+                st.conflict = 'in-memory plan unusable: planned for ' + planned + ', the car reads ' + st.coding;
+            } else if (!running && !inmem.armed(t.name)) {
                 /* Planned but not armed (the library or the unit's user
                  * missing, /run not writable): the next start runs stock,
                  * and the next head-unit start tries again. */
@@ -1313,7 +1324,7 @@ function readAaState(cb, fresh, low) {
         var backup = get('backup') !== 'none', known = !/^NO/.test(get('known')), pristine = /^yes, pristine/.test(get('known'));
         var unknownWhy = /^NO — (.*)$/.exec(get('known')), confWhy = /^UNKNOWN \((.*)\)$/.exec(geom);
         st.foreign = get('foreign') === 'yes';
-        st.coding = coding;
+        st.codingConflict = codingConflict(coding, AA);
         st.dpi = dpi ? Number(dpi[1]) : null;
         st.diskCard = dpi ? dpi[2] : null;
         st.known = known;
@@ -1328,7 +1339,7 @@ function readAaState(cb, fresh, low) {
         else if (known) st.reason = 'partly patched; Android Auto\'s Patch button applies the rest';
         st.binary = st.state;
         var hu = headUnit.refused();
-        st.conflict = hu ? notSupported(hu) : codingConflict(coding, AA) || (
+        st.conflict = hu ? notSupported(hu) : st.codingConflict || (
               st.otherBuild && !st.replaced ? 'aapd is another build than our backup'
             : !known && !backup ? 'not patchable' + (unknownWhy ? ': ' + unknownWhy[1] : '')
             : !backup && !pristine ? AA.modified
@@ -1417,6 +1428,7 @@ function status(extra, aaExtra, opts) {
         var msg = { ev: 'status', state: cpBusy ? 'busy' : st.state, panel: st.panel, mode: st.mode, res: st.res, safe: st.safeDefault ? null : st.safe, mapurl: st.mapurl,
                     cpRes: cpRes(), cpReses: CP_RESES,
                     removable: !!(st.restorable || st.removable), busy: busy || (rebooting ? 'restart' : null), restart: restartMsg() };
+        if (st.builtIn) msg.built_in = true;
         if (!cpBusy && st.reason) msg.reason = st.reason;
         if (!cpBusy && st.carplay) msg.carplay = st.carplay;
         if (!cpBusy && st.pending) msg.pending = st.pending;
@@ -1446,26 +1458,10 @@ function remount(rw, cb) {
     cp.execFile(MOUNT, ['-o', 'remount,' + (rw ? 'rw' : 'ro'), '/'], { timeout: rw ? tmo(15000) : roTmo(15000) }, function (err) { cb(err); });
 }
 
-/* / is read-only on / per /proc/mounts. */
-function rootIsReadOnly() {
-    try {
-        var lines = fs.readFileSync(PROC_MOUNTS, 'utf8').split('\n');
-        var opts = null;
-        /* The last `/` entry is the effective root mount (mgu-deploy.js scans
-         * from the end too). */
-        for (var i = 0; i < lines.length; i++) {
-            var p = lines[i].split(' ');
-            if (p[1] === '/') opts = p[3];
-        }
-        if (opts !== null) return /(^|,)ro(,|$)/.test(opts);
-    } catch (e) {}
-    return false;
-}
-
 /* Remount read-only and confirm it took, retrying a few times. */
 function remountRo(tries, cb) {
     remount(false, function () {
-        if (rootIsReadOnly()) { cb(null); return; }
+        if (lock.rootIsReadOnly(PROC_MOUNTS)) { cb(null); return; }
         if (tries > 0 && (!hookDeadline || monoMs() < hookDeadline)) { setTimeout(function () { remountRo(tries - 1, cb); }, 500); return; }
         cb(new Error('/ is still read-write after remount'));
     });
@@ -2433,7 +2429,7 @@ function inmemHook(which, cb) {
          * as carplay keep the install from planning; an earlier patch of
          * ours still goes back to stock (Remove patch semantics: nothing
          * else is written), and a plan made for another coding goes. */
-        var cc = codingConflict(st.coding), conflict = cc || foreignStart(CP);
+        var cc = st.codingConflict, conflict = cc || foreignStart(CP);
         if (cc) dropPlan(CP, cc);
         if (conflict) {
             if (!ours || st.foreign || !st.restorable) { out(0, 'carplay left as it is: ' + conflict, conflict); return; }
@@ -2533,8 +2529,7 @@ function aaHook(which, cb) {
          * still goes back to stock. Any other build is planned, on trial
          * until it ran healthy on this car. */
         var conflict = st.conflict && !aaRetryable(st.conflict) ? st.conflict : null;
-        var acc = codingConflict(st.coding, AA);
-        if (acc) dropPlan(AA, acc);
+        if (st.codingConflict) dropPlan(AA, st.codingConflict);
         if (conflict) {
             if (!ours || st.foreign || !st.restorable) { out(0, 'aapd left as it is: ' + conflict, conflict); return; }
             revertFile(AA, true, true, function (rErr) {
@@ -3257,6 +3252,7 @@ function handle(line, sock) {
                 operate('aa', 'applying', aaEnable);
                 return;
             }
+            aaError = null;
             idle();
         }, true);
     }

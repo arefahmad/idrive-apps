@@ -8,6 +8,18 @@ map, right bigger text) steps the size the phone is told the cluster map has (10
 text and turn card. The cluster gets the same 1088x480 picture: the head
 unit's decoder scales it down. A change re-applies the patch and restarts
 CarPlay.
+## 0.11.7
+
+- Keep the turn box, head-up display settings and log capture controls in sync across reconnections and driver changes.
+
+## 0.11.6
+
+On iDrive 8, the cluster map status follows the native CarPlay stream
+even when the display patch is off.
+
+## 0.11.5
+
+Keep the map destination in sync with quick selections. Refresh driver settings and restart status when you return to the page.
 
 ## 0.11.4
 

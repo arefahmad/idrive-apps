@@ -5,6 +5,22 @@
 - `jpeg` (an image layer's picture from a cover file the car's media service wrote, decoded natively with stb_image and fitted to the layer: crop, rounded corners; hello `jpeg` 1): a client shows a song's cover by naming the file instead of decoding it in JavaScript and sending its pixels. 20 covers to 300 x 300: 8.6 ms each on the build host.
 - `jpeg` makes a backdrop too (hello `jpeg` 2): `blur`, `dim` and `mask` (an r8 asset of the layer's size) blur, dim and shape the cover natively, so a music widget's backdrop shows with its cover on a skip instead of being decoded, blurred and sent from JavaScript (~360 KB a song). A 300 x 300 backdrop: 9 ms on the build host.
 - The cluster panel's layers (an ETA strip, a music widget) write from the HUD's share of the upload budget (`panel_budget_share = 1`, the default): behind a map video spending the whole 2000 KB/s cap they were held thousands of times a minute and froze for seconds. They take at most half, only what they spend; their bytes never move the cap. `panel_budget_share = 0` keeps the old way.
+## 0.11.6
+
+On iDrive 7, road and background colours stay steady as the cluster map
+moves. Fine detail returns when the map settles.
+
+## 0.11.5
+
+- Keep a single set of gauges when the example reconnects during startup.
+
+## 0.11.4
+
+Replacing a scene on iDrive 7 avoids an extra two-second pause on the cluster.
+
+## 0.11.3
+
+Recover from a failed overlay and keep other layers visible when an app sends an invalid frame or display setting.
 
 ## 0.11.2
 

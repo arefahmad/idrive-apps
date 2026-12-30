@@ -55,10 +55,12 @@ function builders(value, opts) {
             b.unsubscribed = [];
             b.send = (v) => [...b.listeners.values()].forEach((cb) => cb(v));
             proxy.currentUserOnChange = {
-                subscribe: (cb) => {
+                subscribe: async (cb) => {
                     b.subscribes++;
+                    if (o.registration) await o.registration;
                     b.listeners.set(b.subscribes, cb);
-                    return b.subscribes <= (o.subscribeFails || 0) ? Promise.reject(new Error('not offered yet')) : Promise.resolve(b.subscribes);
+                    if (b.subscribes <= (o.subscribeFails || 0)) throw new Error('not offered yet');
+                    return b.subscribes;
                 },
                 unsubscribe: (sid) => { b.unsubscribed.push(sid); b.listeners.delete(sid); return Promise.resolve(); }
             };
@@ -458,6 +460,33 @@ async function main() {
         assert.deepStrictEqual(mapWrites().slice(-1), [{ cmd: 'hud', on: 0, profile: 'driverB', own: 0 }]);
         assert.deepStrictEqual(patch.own.driverG, BOTH, 'G\'s own settings unchanged');
     });
+    await check('unticking after a queued command rechecks the driver before removing saved settings', async () => {
+        await setUp();
+        const asks = patch.count('profile-own');
+        patch.profileDelayMs = 100;
+        const pending = sync5._ask({ cmd: 'profile', id: who });
+        const untick = sync5.setOwn(false);
+        await sleep(20);
+        who = 'driverB';
+        await pending;
+        patch.profileDelayMs = 0;
+        await untick;
+        await until('B reconciled', () => sync5.settled() && sync5.profile === 'driverB');
+        assert.strictEqual(patch.count('profile-own'), asks);
+        assert.deepStrictEqual(patch.own.driverG, BOTH);
+    });
+    await check('an unreadable driver cancels the tick and retries the read', async () => {
+        await setUp();
+        const asks = patch.count('profile-own');
+        readFails = true;
+        await sync5.setOwn(false);
+        assert.strictEqual(patch.count('profile-own'), asks);
+        assert.strictEqual(sync5.writeTarget(), null);
+        who = 'driverB';
+        readFails = false;
+        await until('B reconciled', () => sync5.settled() && sync5.profile === 'driverB');
+        assert.deepStrictEqual(patch.own.driverG, BOTH);
+    });
     await check('a driver switch, then the page opened (or back in focus): loading, then the new driver\'s stored settings at once', async () => {
         await setUp();
         patch.shared = Object.assign({}, CLUSTER);   /* B's: the shared settings, the cluster alone */
@@ -566,6 +595,19 @@ async function main() {
         sync5._poll();
         await until('settled again', () => sync5.settled() && page.canChooseShownOn());
     });
+    await check('the first own settings still require the driver to match', async () => {
+        await setUp();
+        patch.own = {};
+        patch.active = null;
+        sync5.load();
+        await until('shared only', () => sync5.settled() && page.ownSettings === false);
+        const asks = patch.count('profile-own');
+        who = 'driverB';
+        await sync5.setOwn(true);
+        await until('B reconciled', () => sync5.settled() && sync5.profile === 'driverB');
+        assert.strictEqual(patch.count('profile-own'), asks);
+        assert.deepStrictEqual(patch.own, {});
+    });
     await check('the first own settings ticked: the page names the profile at once, before patchd\'s next status', async () => {
         await setUp();
         patch.own = {};
@@ -576,10 +618,11 @@ async function main() {
         patch.statusDelayMs = 1000;
         await sync5.setOwn(true);
         assert.strictEqual(sync5.own, true, 'ticked');
+        assert.strictEqual(page.patchStatus.own_settings, false, 'the status still says shared only');
         assert.strictEqual(page.ownSettings, true, 'own settings known from the reply');
         assert.deepStrictEqual(sync5.writeTarget(), { profile: 'driverG', own: 1 }, 'a write names G\'s own settings');
         patch.statusDelayMs = 0;
-        await sleep(1100);
+        await until('first personal set announced', () => page.patchStatus.own_settings === true);
     });
     await check('patchd drops a page load\'s ask (restarting), then is back: the page usable within a round trip, no backoff', async () => {
         await setUp();
@@ -673,6 +716,40 @@ async function main() {
     sync5.stop();
     page.close();
 
+    for (const subscribed of [false, true]) {
+        await check(`lost first ownership reply: writes blocked until profile retry (subscribed: ${subscribed})`, async () => {
+            const read = () => Promise.resolve('driverG');
+            read.subscribed = () => subscribed;
+            const sync = new ProfileSync({ control: page, readProfile: read, patchPath: PSOCK, renderPath: RSOCK,
+                pollMs: POLL, replyMs: 100, retryMs: 300, log: quiet() });
+            page.setWriteTarget(() => sync.writeTarget(), (w) => sync.confirmWrite(w));
+            patch.own = {};
+            patch.active = null;
+            page.open();
+            await until('connected', () => page.connectedPatch() && page.connectedRender());
+            sync.start();
+            await until('shared only', () => sync.settled() && page.ownSettings === false);
+            const told = patch.count('profile'), asks = patch.count('profile-own'), writes = mapWrites().length;
+            patch.profileDelayMs = 200;
+            await sync.setOwn(true);
+            patch.profileDelayMs = 0;
+            assert.strictEqual(patch.active, 'driverG');
+            assert(!sync.settled() && !sync.canChooseOwn() && !page.canChooseShownOn());
+            assert.strictEqual(await sync.confirmWrite({}), false, 'a queued shared write is stale');
+            page.showOn('cluster');
+            await sleep(150);
+            assert.strictEqual(sync.writeTarget(), null, 'the late reply cannot settle the set');
+            assert.strictEqual(mapWrites().length, writes);
+            assert.strictEqual(patch.count('profile'), told, 'backing off');
+            await until('ownership confirmed', () => sync.settled() && sync.own);
+            assert.deepStrictEqual(sync.writeTarget(), { profile: 'driverG', own: 1 });
+            assert.strictEqual(patch.count('profile'), told + 1);
+            assert.strictEqual(patch.count('profile-own'), asks + 1, 'never retry the mutation');
+            sync.stop();
+            page.close();
+        });
+    }
+
     /* ---- a patchd before profiles; none running ---- */
     patch.profileMute = true;
     const log = quiet();
@@ -715,12 +792,40 @@ async function main() {
     });
 
     await patch.listen();
+    await check('a driver switch before event registration is read once after subscribing', async () => {
+        let register, driver = 'driverA';
+        const registration = new Promise((resolve) => { register = resolve; });
+        const b = builders(() => driver, { event: true, registration });
+        const sync = new ProfileSync({ readProfile: sessionReader(b, quiet()), patchPath: PSOCK, renderPath: RSOCK, pollMs: 600000 });
+        sync.start();
+        await until('first driver applied', () => sync.settled() && sync.profile === 'driverA' && b.subscribes === 1);
+        driver = 'driverB';
+        b.send(driver);
+        register();
+        await until('second driver applied without a replay', () => sync.settled() && patch.current === 'driverB');
+        assert.strictEqual(b.reads, 2);
+        sync.stop();
+    });
+    await check('a driver event wins over the read after subscribing', async () => {
+        let finish;
+        const b = builders(() => b.reads === 1 ? 'driverA' : new Promise((resolve) => { finish = resolve; }), { event: true });
+        const sync = new ProfileSync({ readProfile: sessionReader(b, quiet()), patchPath: PSOCK, renderPath: RSOCK, pollMs: 600000 });
+        sync.start();
+        await until('reading after registration', () => finish);
+        b.send('driverC');
+        finish('driverB');
+        await until('event applied', () => !sync._polling && sync.settled() && sync.profile === 'driverC');
+        assert.strictEqual(patch.current, 'driverC');
+        assert.strictEqual(b.reads, 2);
+        sync.stop();
+    });
+
     await check('once currentUserOnChange subscribes, polling stops while events still switch profiles; fallback polls until subscribed', async () => {
         const b = builders(() => 'driverSubA', { event: true, subscribeFails: 1 });
         const reader = sessionReader(b, quiet(), { retryMs: 50, retryMaxMs: 200 });
         const subSync = new ProfileSync({ readProfile: reader, patchPath: PSOCK, renderPath: RSOCK, pollMs: POLL, log: quiet() });
         subSync.start();
-        await until('subscribed after fallback poll', () => reader.subscribed() && subSync.profile === 'driverSubA', 1500);
+        await until('subscribed after fallback poll', () => reader.subscribed() && !subSync._polling && subSync.profile === 'driverSubA', 1500);
         assert(b.reads >= 2, `fallback polled while subscription failed (${b.reads} reads)`);
         const readsAfterSub = b.reads;
         await sleep(POLL * 6);

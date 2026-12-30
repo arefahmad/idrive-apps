@@ -124,6 +124,7 @@ fs.writeFileSync(path.join(BIN, 'systemctl'), [
     'case " $* " in *" DropInPaths "*) echo DropInPaths=;; esac',
     'case " $* " in *" MainPID "*)',
     '    p=0; [ ! -e "' + PROC + '/4242" ] || p=4242',
+    '    if [ "$p" = 0 ]; then echo ActiveState=inactive; else echo ActiveState=active; fi',
     '    echo MainPID=$p; echo InvocationID=inv-$p; echo ExecMainStartTimestampMonotonic=5;;',
     'esac', ''
 ].join('\n'), { mode: 0o755 });
@@ -131,23 +132,8 @@ fs.writeFileSync(path.join(BIN, 'systemctl'), [
     fs.writeFileSync(path.join(BIN, n), '#!/bin/sh\necho "' + n + ' $*" >> "' + CALLS + '"\n');
     fs.chmodSync(path.join(BIN, n), 0o755);
 });
-/* Each call recorded; remount,ro fails while a process runs a file no name
- * links any more (its fake /proc exe is the inode's only link), as the
- * kernel refuses it. */
 var MOUNT = path.join(dir, 'mount');
-fs.writeFileSync(MOUNT, [
-    '#!/bin/sh',
-    'echo "$*" >> "' + MOUNT_CALLS + '"',
-    'case "$*" in',
-    '*remount,rw*)',
-    '  if [ -e "' + RW_FAILS + '" ]; then echo "mount: / is busy" >&2; exit 32; fi',
-    '  echo "/dev/root / ext4 rw 0 0" > "' + MOUNTS + '";;',
-    '*remount,ro*)',
-    '  if [ -n "$(find "' + PROC + '" -mindepth 2 -maxdepth 2 -name exe -links -2)" ]; then echo "mount: / is busy" >&2; exit 32; fi',
-    '  echo "/dev/root / ext4 ro 0 0" > "' + MOUNTS + '";;',
-    'esac',
-].join('\n') + '\n');
-fs.chmodSync(MOUNT, 0o755);
+require('./fake_mount.js')(MOUNT, MOUNTS, MOUNT_CALLS, PROC, RW_FAILS);
 
 var ENV = Object.assign({}, process.env, {
     PATH: BIN + path.delimiter + process.env.PATH,
@@ -324,6 +310,17 @@ function fullPatch() {
     fs.writeFileSync(FULL, SRCBUF);
     patcher(['apply', '--target', FULL, '--panel', 'high', '--coding', headUnit.CODING, '--yes']);
     return fs.readFileSync(FULL);
+}
+
+function mapUrlRelease(full, form) {
+    var { mapurl: mu, showui: su } = require('../carplay_locate.js').locate(full);
+    require('assert').deepStrictEqual([su.str, su.len, su.call, su.callLen], [0x2908a0, 64, 0x18188a, 11]);
+    var b = Buffer.from(full), f = mu.forms.find(function (x) { return x.name === form; });
+    Buffer.from(f.slotBytes, 'hex').copy(b, mu.slot);
+    Buffer.from(f.leaBytes, 'hex').copy(b, mu.lea);
+    SRCBUF.copy(b, su.str, su.str, su.str + su.len);
+    SRCBUF.copy(b, su.call, su.call, su.call + su.callLen);
+    return b;
 }
 
 async function install() {
@@ -523,15 +520,8 @@ async function migration() {
      * Patch button; an update's activate reverts the file and arms the plan,
      * pending, after which patchd reports the map alone; a removal
      * reverts each to the original. */
-    var full = fullPatch(), loc0 = require('../carplay_locate.js').locate(full), mu = loc0.mapurl, su = loc0.showui;
-    function release(form) {
-        var b = Buffer.from(full), f = mu.forms.filter(function (x) { return x.name === form; })[0];
-        Buffer.from(f.slotBytes, 'hex').copy(b, mu.slot); Buffer.from(f.leaBytes, 'hex').copy(b, mu.lea);
-        SRCBUF.copy(b, su.str, su.str, su.str + su.len); SRCBUF.copy(b, su.call, su.call, su.call + su.callLen);
-        return b;
-    }
     for (var rf = 0; rf < 2; rf++) {
-        var form = ['current', 'eta'][rf], what = ['0.9.11\'s patch', '0.10.2\'s patch'][rf], relBuf = release(form);
+        var form = ['current', 'eta'][rf], what = ['0.9.11\'s patch', '0.10.2\'s patch'][rf], relBuf = mapUrlRelease(fullPatch(), form);
         fresh(SRCBUF);
         earlierPatch();
         fs.writeFileSync(TGT, relBuf);
@@ -1001,14 +991,8 @@ async function coding() {
         ['an older patch with the URL edits and the stock geometry', function () { return olderRelease(URLS); }],
         ['0.10.6\'s patch', function () { return earlierRelease(safe0106(Buffer.from(current))); }],
         ['a patch without the URL edits', function () { return olderRelease(RES); }],
-        ['0.9.11\'s patch', function () { return olderRelease(RES.concat(URLS.slice(0, 2))); }]];
-    var olderMu = require('../carplay_locate.js').locate(current).mapurl, etaForm = olderMu.forms.filter(function (f) { return f.name === 'eta'; })[0];
-    olderPatches.push(['0.10.2\'s patch', function () {
-        var withEta = Buffer.from(current);
-        Buffer.from(etaForm.slotBytes, 'hex').copy(withEta, olderMu.slot); Buffer.from(etaForm.leaBytes, 'hex').copy(withEta, olderMu.lea);
-        SRCBUF.copy(withEta, 0x2908a0, 0x2908a0, 0x2908a0 + 64); SRCBUF.copy(withEta, 0x18188a, 0x18188a, 0x18188a + 11);
-        return earlierRelease(withEta);
-    }]);
+        ['0.9.11\'s patch', function () { return olderRelease(RES.concat(URLS.slice(0, 2))); }],
+        ['0.10.2\'s patch', function () { return earlierRelease(mapUrlRelease(current, 'eta')); }]];
     olderPatches.forEach(function (o) {
         r = o[1]();
         ok('migration: ' + o[0] + ' recorded proven: reverted, the plan on trial, pending', r.code === 0 && marker() && marker().action === 'apply' &&
@@ -1074,20 +1058,24 @@ async function coding() {
     stops();
     fs.rmSync(RUN, { recursive: true, force: true });
     var bootStep = cp.spawnSync(process.execPath, [path.join(__dirname, '..', 'recovery.js'), 'boot', 'carplay'], { env: ENV, encoding: 'utf8', timeout: 60000 });
+    function armRan() {
+        var state = JSON.parse(fs.readFileSync(require('../recovery.js').TARGETS.carplay.state, 'utf8'));
+        return state.arm && state.arm.ran;
+    }
     var toPlan = rec();
     ok('a patch in carplay\'s file at the boot step: put back as it ships before carplay starts, planned there and that start armed',
         bootStep.status === 0 && /in-memory patch planned/.test(bootStep.stdout) && /carplay boot check: armed/.test(bootStep.stdout) && stockBytes() &&
-        armed() && !!toPlan && toPlan.enabled === true && !toPlan.needsPlan && !!inmem.current('carplay') &&
+        armed() && armRan() === false && !!toPlan && toPlan.enabled === true && !toPlan.needsPlan && !!inmem.current('carplay') &&
         JSON.stringify(toPlan.args) === JSON.stringify(['--panel', 'high']) && ro(),
         JSON.stringify([bootStep.stdout.slice(-600), toPlan]));
     runs(TGT);
     var wc2 = watcher.command(Object.assign({}, ENV, { WOC_RECOVERY_TICK_MS: '100' }));
     var watcher2 = cp.spawn(wc2.file, wc2.args, { env: wc2.env, stdio: 'ignore' });
-    for (var wt2 = Date.now(); Date.now() - wt2 < 20000 && !(replanned() && armed());) await new Promise(function (res) { setTimeout(res, 50); });
+    for (var wt2 = Date.now(); Date.now() - wt2 < 20000 && !armRan();) await new Promise(function (res) { setTimeout(res, 50); });
     watcher2.kill('SIGTERM');
     await new Promise(function (res) { if (watcher2.exitCode !== null || watcher2.signalCode !== null) res(); else watcher2.on('exit', res); });
     ok('a patch in carplay\'s file at the boot step: the watcher keeps the plan armed, the file as it ships',
-        replanned() && !!inmem.current('carplay') && armed() && stockBytes(), JSON.stringify(rec()));
+        armRan() === true && replanned() && !!inmem.current('carplay') && rec().planSha256 === toPlan.planSha256 && armed() && stockBytes(), JSON.stringify(rec()));
     noInmem();
 
     /* A coding that cannot be read: the install plans it by itself as on a
@@ -1162,6 +1150,26 @@ async function coding() {
         ok('recoded ' + bv + ': the install drops the plan, nothing armed, built in', r.code === 0 && rec() === null && !armed() && r.result.conflict === NOT(bv) && ro(), JSON.stringify(r.result));
         headUnit.coding(7);
     }
+
+    ENV.WOC_MAINAPP21 = dir;
+    for (var from of [7, 9]) {
+        var to = from === 7 ? 9 : 7;
+        headUnit.coding(from);
+        fresh(require('./synthetic_carplay_conf.js').build({ alternate: true }).buf);
+        hook('activate');
+        headUnitStart();
+        headUnit.coding(to);
+        st = await daemonStatus();
+        ok('iDrive 8 recoded from ' + from + ' to ' + to + ': the running plan needs the other edit',
+            mem() === 'patched' && st.state === 'unknown' && !st.pending && st.removable &&
+            st.conflict === 'in-memory plan unusable: planned for ' + headUnit.NAMES[from] + ', the car reads ' + headUnit.NAMES[to], JSON.stringify(st));
+        hook('activate');
+        headUnitStart();
+        st = await daemonStatus();
+        ok('iDrive 8 planned for ' + to + ': patched', rec().coding === to && st.state === 'patched' && !st.conflict, JSON.stringify(st));
+    }
+    delete ENV.WOC_MAINAPP21;
+    headUnit.coding(7);
 
     /* An earlier release's patch of the file on a car coded otherwise
      * (its install's, recorded proven or on trial, or CarPlay's Patch
