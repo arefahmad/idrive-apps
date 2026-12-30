@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Its copy of the cluster client knows whether the cluster renderer takes
+  covers from the folder apps share (`jpegShared`). Nothing changes on the
+  map.
+
 ## 0.21.7
 
 - When the map moves between the cluster, the HUD and the full view, its old

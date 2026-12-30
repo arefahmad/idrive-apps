@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-## 0.11.8
-
 - `jpeg` also takes covers from `/tmp/aref_covers/` (hello `jpeg` 3), where apps share a song's cover kept from before: it shows without waiting for the car's file. A song's cover and backdrop from one file are decoded once.
 
 ## 0.11.7
