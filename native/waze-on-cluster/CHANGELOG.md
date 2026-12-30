@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- When the map moves between the cluster, the HUD and the full view, its old
+  picture stays until the new one is drawn, so it no longer goes dark in
+  between.
+- CarPlay's cluster map has a Zoom slider on iDrive 7. Moving it restarts
+  CarPlay, so set it while parked.
+
 ## 0.21.6
 
 For steadier map colours on iDrive 7, install the Cluster renderer update too.
