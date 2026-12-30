@@ -19,6 +19,13 @@ on:
         description: Dry run (no release commit pushed, nothing published)
         type: boolean
         default: true
+  # this fork releases by itself: when Test has passed on a push to main (its
+  # owner's choice, 2026-12-30). The release commit is pushed with the
+  # workflow's own token, which starts no workflow, so this never loops
+  workflow_run:
+    workflows: [Test]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: write
@@ -35,7 +42,10 @@ concurrency:
 jobs:
   publish:
     # main only: the release commit goes on top of it
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
