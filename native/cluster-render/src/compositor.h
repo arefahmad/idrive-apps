@@ -605,6 +605,7 @@ public:
     /* Scene files' animation sequences can be played (Gpu::sequences). */
     bool sequences() { return gpu_->sequences(); }
     static const int64_t kFadeStepMs = 50;
+    static const int64_t kDriveStepMs = 16;   /* a step of the animations the service drives */
     /* A composite is made again for its videos' rect growing past it, or a
      * joining video's settings, at most this often; it is then made over
      * its old rect and the new one together. One whose videos fit in a
@@ -708,6 +709,7 @@ private:
     struct Target {
         WriteStats retired;   /* writes made before a layer or composite was removed */
         bool flushing = false;   /* slots_->flushing() at the last render() */
+        int64_t driven_ms = 0;   /* when its animations' time was last set (Graph::drive()) */
         int64_t key_tokens = 0;  /* its key bucket's bytes (refill_keys()) */
         std::unique_ptr<Graph> graph;
         /* The cut-outs (cutout()), by owner and id. */

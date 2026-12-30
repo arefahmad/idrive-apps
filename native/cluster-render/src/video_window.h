@@ -54,7 +54,10 @@ struct WindowMove {
     int64_t start_ms = 0;
     uint32_t ms = 0;
     float at(int64_t now_ms) const;
-    bool moving(int64_t now_ms) const { return ms && now_ms < start_ms + (int64_t)ms; }
+    /* the shutter of the motion blur: how far the picture and the edge move
+     * in this long is what they are smeared over (u_open.y lags .x by it) */
+    static const int64_t kShutterMs = 40;
+    bool moving(int64_t now_ms) const { return ms && now_ms < start_ms + (int64_t)ms + kShutterMs; }
     Animation keys(int64_t now_ms) const;
 };
 

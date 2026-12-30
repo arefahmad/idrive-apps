@@ -504,9 +504,9 @@ bool VideoLayer::dress(int quad, int k)
     const float from[4] = {((float)f.x + (float)(r.x - h.x) * sx - (float)r.x) / (float)r.w,
                            ((float)f.y + (float)(r.y - h.y) * sy - (float)r.y) / (float)r.h, sx, sy};
     const float soft[2] = {std::max(0.5f, (float)window_.soft), window_range_ / 127.0f};
-    const float at = move_.at(now_ms_);
+    const float now = move_.at(now_ms_), at[3] = {now, now, 0};
     if (!(g_->texture(quad, "u_window", window_buf_) && g_->uniform(quad, "u_from", from, 4) &&
-          g_->uniform(quad, "u_soft", soft, 2) && g_->uniform(quad, "u_open", &at, 1)))
+          g_->uniform(quad, "u_soft", soft, 2) && g_->uniform(quad, "u_open", at, 3)))
         return false;
     window_anim_[k] = move_.moving(now_ms_) ? g_->animate(quad, move_.keys(now_ms_)) : 0;
     return true;
@@ -516,6 +516,8 @@ bool VideoLayer::dress(int quad, int k)
  * likes. A renderer that refuses the animation shows the end at once. */
 void VideoLayer::move_window()
 {
+    const float open[3] = {move_.to, move_.to, 0};
+    auto end = [&](int q) { g_->uniform(q, "u_open", open, 3); };
     const int quad[2] = {atlas_quad_, block_quad_};
     for (int k = 0; k < 2; k++) {
         if (!quad[k])
@@ -523,7 +525,7 @@ void VideoLayer::move_window()
         const Animation a = move_.keys(now_ms_);
         window_anim_[k] = window_anim_[k] ? g_->replace(window_anim_[k], quad[k], a) : g_->animate(quad[k], a);
         if (!window_anim_[k])
-            g_->uniform(quad[k], "u_open", &move_.to, 1);
+            end(quad[k]);
     }
 }
 

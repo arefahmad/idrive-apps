@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Animations (`animate`, a host's window) play on every iDrive 7 cluster: the service sets their time itself, every 16 ms while one plays, instead of leaving them to the display's clock. On a car whose cluster's clock is not in step with the head unit's, a cover never turned and a window opened only when the next message came. Hello `anim_redraw` 1.
+- A host's window opens and closes with motion blur, an edge that softens with speed, a soft shadow ahead of it and a longer settle.
+
 ## 0.11.8
 
 - `jpeg` also takes covers from `/tmp/aref_covers/` (hello `jpeg` 3), where apps share a song's cover kept from before: it shows without waiting for the car's file. A song's cover and backdrop from one file are decoded once.

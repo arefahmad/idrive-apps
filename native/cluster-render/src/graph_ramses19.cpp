@@ -1070,6 +1070,37 @@ public:
         table().stop(anim, [this](Anim &an) { retire(an); });
     }
 
+    /* The animations' time, set by the service (graph.h drive()): their systems
+     * have no clock of their own. Until 2026-12 they were real-time systems,
+     * played on the display's clock against a start stamped from the head
+     * unit's; on a car whose cluster's clock is not in step they never moved
+     * (a cover never turned, a window opened only as the next message came). */
+    bool drive(int64_t now_ms) override
+    {
+        driven_ = kDrivenBase + (ramses::globalTimeStamp_t)std::max<int64_t>(0, now_ms);
+        bool any = false;
+        for (auto &kv : anims_) {
+            Anim &an = kv.second;
+            if (!an.seq || an.settled)
+                continue;
+            any = true;
+            an.settled = !an.a.loop && driven_ >= an.start + an.a.t.back();
+        }
+        if (any && anim_)
+            any = ok(anim_->setTime(driven_));
+        if (any && old_)
+            any = ok(old_->setTime(driven_)) || any;
+        return any;
+    }
+
+    bool driving() const override
+    {
+        for (const auto &kv : anims_)
+            if (kv.second.seq && !kv.second.settled)
+                return true;
+        return false;
+    }
+
     bool animations_due() const override
     {
         return AnimTable<Anim>::any_due(anims_);
@@ -1568,7 +1599,8 @@ private:
         ramses::Animation *anim = nullptr;
         ramses::AnimatedProperty *prop = nullptr;
         ramses::Spline *spline = nullptr;
-        ramses::AnimationSystemRealTime *sys = nullptr;   /* the system its objects are in */
+        ramses::AnimationSystem *sys = nullptr;   /* the system its objects are in */
+        bool settled = false;  /* its last value was sent: nothing more of it to drive */
         bool moving = false;   /* playing in old_: made again in anim_ at a flush */
     };
     AnimTable<Anim> table() { return AnimTable<Anim>(anims_, keys_); }
@@ -1697,7 +1729,7 @@ private:
     }
     /* sys destroyed with every object in it, and the data objects of values
      * gone that only it still named. */
-    void drop_system(ramses::AnimationSystemRealTime *sys)
+    void drop_system(ramses::AnimationSystem *sys)
     {
         scene_->destroy(*sys);
         for (auto &kv : values_)
@@ -1759,7 +1791,7 @@ private:
             return false;
         auto dv = values_.find(node);
         if (!anim_)
-            anim_ = scene_->createRealTimeAnimationSystem(ramses::EAnimationSystemFlags_Default, "anim");
+            anim_ = scene_->createAnimationSystem(ramses::EAnimationSystemFlags_Default, "anim");
         if (!anim_)
             return false;
         *made = true;
@@ -1792,13 +1824,14 @@ private:
         an.anim = an.prop ? anim_->createAnimation(*an.prop, *an.spline) : nullptr;
         an.seq = an.anim ? anim_->createAnimationSequence() : nullptr;
         if (!an.seq || !ok(an.seq->addAnimation(*an.anim)) || (a.loop && !ok(an.seq->setAnimationLooping(*an.anim))) ||
-            !ok(anim_->updateLocalTime()))
+            !ok(anim_->setTime(driven_)))
             return false;
-        const ramses::globalTimeStamp_t at = an.start ? an.start : anim_->getTime();
+        const ramses::globalTimeStamp_t at = an.start ? an.start : driven_;
         an.sys = anim_;
         if (!ok(an.seq->startAt(at)))
             return false;
         an.start = at;
+        an.settled = false;
         return true;
     }
 
@@ -2198,21 +2231,24 @@ private:
     const ramses::Vector2fArray &pos_;
     const ramses::UInt16Array &idx_;
     ramses::Scene *scene_ = nullptr;
-    ramses::AnimationSystemRealTime *anim_ = nullptr;
+    ramses::AnimationSystem *anim_ = nullptr;
     const Ramses19Types *types_ = nullptr;
-    ramses::AnimationSystemRealTime *old_ = nullptr;   /* being left: its animations move to anim_ */
+    ramses::AnimationSystem *old_ = nullptr;   /* being left: its animations move to anim_ */
     /* Shared values: a data object each, of width floats; systems: the
      * animation systems an animation of it was made in, which may name it
      * while they last. */
     struct Value {
         ramses::DataObject *data = nullptr;
         uint32_t width = 1;
-        std::set<ramses::AnimationSystemRealTime *> systems;
+        std::set<ramses::AnimationSystem *> systems;
     };
     std::map<int, Value> values_;
     /* Dropped values' data objects, kept while a system that animated them
      * lasts (settle_animations() takes them away with it). */
     std::vector<Value> orphans_;
+    /* Their time now; starts high, as a system's time only goes forward. */
+    static const ramses::globalTimeStamp_t kDrivenBase = 600000;
+    ramses::globalTimeStamp_t driven_ = kDrivenBase;
     /* Keys of retired animations still in anim_. */
     size_t retired_keys_ = 0;
     bool rebuild_animations_ = false;

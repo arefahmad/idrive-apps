@@ -936,7 +936,8 @@ when only the window moves).
 
 `host` sent again with the same fields and another `opened` moves it from
 wherever it is, a move turned round part of the way taking its share of
-`win_ms`. Any other change of the window is taken at once. Between the two
+`win_ms`. On its way the picture and the edge are blurred along their
+motion, and a soft shadow runs ahead of the edge. Any other change of the window is taken at once. Between the two
 outlines the edge lies where the distances from both, mixed, are 0. The
 service makes the outlines into one small texture (a texel every 8 px). A
 host has a window or an edge, not both, and a scene's host has none.
@@ -945,6 +946,12 @@ drawn through one composite, or where the display refuses the window's
 shaders, the picture fills the host's rect: a client that must not cover
 what is around the outline asks for one video there, as any host has.
 Send it only to a service whose hello has `host_window` 1.
+
+On iDrive 7 the service sets the time of every animation it is asked for
+(`animate`, and this window), a small step in the target's flush every 16 ms
+while one plays: nothing depends on the display's own clock. Its hello has
+`anim_redraw` 1. (Before, a cluster whose clock was not the head unit's never
+played them, or ended them at once.)
 
 ### The host's layout
 

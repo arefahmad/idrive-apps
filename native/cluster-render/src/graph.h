@@ -728,6 +728,17 @@ public:
     virtual int animate(int node, const Animation &a) = 0;
     virtual void stop(int anim) = 0;
 
+    /* The animations' time moved to now_ms by the service, where the graph
+     * plays them so: true when one is playing, so a flush has it to send.
+     * Called before every flush; driving(): whether one still has to move.
+     * A graph whose display plays them on a clock of its own does neither. */
+    virtual bool drive(int64_t now_ms)
+    {
+        (void)now_ms;
+        return false;
+    }
+    virtual bool driving() const { return false; }
+
     /* Cut-outs (Gpu::cutouts): no quad of this scene draws inside any of
      * rects, so what is below the scene shows through there (a pop-up of the
      * display's own). A quad of effect (any; its colour is never written)

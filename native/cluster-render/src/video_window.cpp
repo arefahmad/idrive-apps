@@ -89,10 +89,18 @@ std::vector<uint8_t> window_texture(const VideoWindow &w, const Rect &r, uint32_
 float window_ease(float u, bool opening)
 {
     u = std::min(1.0f, std::max(0.0f, u));
-    /* 0 to 1 with no speed and no jerk at either end */
-    auto s = [](float t) { return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f); };
-    /* opening gets going sooner than it settles; closing leaves softly */
-    return opening ? 1.0f - std::pow(1.0f - s(u), 1.6f) : 1.0f - std::pow(s(1.0f - u), 1.25f);
+    if (u <= 0.0f || u >= 1.0f)
+        return u;
+    /* cubic-bezier(x1, 0, x2, 1): a short pull away, fast through the middle,
+     * a long settle; closing leaves a little softer and settles sooner */
+    const float x1 = opening ? 0.5f : 0.6f, x2 = opening ? 0.1f : 0.2f;
+    float lo = 0, hi = 1, s = u;
+    for (int i = 0; i < 24; i++) {
+        s = (lo + hi) / 2;
+        const float x = 3 * (1 - s) * (1 - s) * s * x1 + 3 * (1 - s) * s * s * x2 + s * s * s;
+        (x < u ? lo : hi) = s;
+    }
+    return s * s * (3 - 2 * s);
 }
 
 float WindowMove::at(int64_t now_ms) const
@@ -108,8 +116,8 @@ Animation WindowMove::keys(int64_t now_ms) const
     Animation a;
     a.property = Animated::Uniform;
     a.uniform = "u_open";
-    a.width = 1;
-    const int64_t begin = std::max(now_ms, start_ms), end = start_ms + (int64_t)ms;
+    a.width = 3;   /* how open now, how open kShutterMs ago, unused (video_window.h) */
+    const int64_t begin = std::max(now_ms, start_ms), end = start_ms + (int64_t)ms + kShutterMs;
     const uint32_t left = end > begin ? (uint32_t)(end - begin) : 0;
     /* a key every 60th of a second or so: linear between them */
     const uint32_t n = std::max(1u, std::min(255u, (left + 15) / 16));
@@ -120,12 +128,13 @@ Animation WindowMove::keys(int64_t now_ms) const
             continue;
         a.t.push_back(t);
         a.v.push_back(i == n ? to : at(begin + t));
+        a.v.push_back(i == n ? to : at(begin + t - kShutterMs));
+        a.v.push_back(0);
         last = t;
     }
     if (a.t.size() == 1) {   /* nothing left of it: there at once */
         a.t.push_back(1);
-        a.v[0] = to;
-        a.v.push_back(to);
+        a.v = {to, to, 0, to, to, 0};
     }
     return a;
 }
@@ -142,17 +151,44 @@ std::string window_shader(const std::string &picture)
                               "uniform sampler2D u_window;\n"
                               "uniform vec4 u_from;\n"
                               "uniform vec2 u_soft;\n"
-                              "uniform float u_open;\n"
+                              "uniform vec3 u_open;\n"
                               "vec2 w_uv;");
     all("void main()", "void picture()");
-    /* the picture's place runs from u_from (in the quad's own 0..1) to the
-     * whole quad; the outline between the two, and its edge u_soft.x wide */
-    return s + "\nvoid main() {\n"
-               "    vec2 size = mix(u_from.zw, vec2(1.0), u_open);\n"
-               "    w_uv = clamp((v_uv - mix(u_from.xy, vec2(0.0), u_open)) / size, 0.0, 1.0);\n"
-               "    picture();\n"
+    /* The picture's place runs from u_from (in the quad's own 0..1) to the
+     * whole quad, the outline between the two. While it moves (u_open.x now,
+     * .y a shutter ago) the picture is the mean of six places along its way,
+     * and the edge as wide as its way in that time: motion blur. A soft
+     * shadow runs ahead of the edge, none at either end. */
+    return s + "\nvoid place(float o) {\n"
+               "    vec2 size = mix(u_from.zw, vec2(1.0), o);\n"
+               "    w_uv = clamp((v_uv - mix(u_from.xy, vec2(0.0), o)) / size, 0.0, 1.0);\n"
+               "}\n"
+               "void main() {\n"
+               "    float o = u_open.x, was = u_open.y, v = abs(o - was);\n"
                "    vec2 d = (texture2D(u_window, v_uv).rg * 255.0 - 128.0) * u_soft.y;\n"
-               "    gl_FragColor.a *= smoothstep(-u_soft.x, u_soft.x, mix(d.x, d.y, u_open));\n"
+               "    float e = mix(d.x, d.y, 0.5 * (o + was));\n"
+               "    float soft = u_soft.x + 0.5 * abs(d.y - d.x) * v;\n"
+               "    float a = smoothstep(-soft, soft, e);\n"
+               "    float shade = 2.2 * o * (1.0 - o) * smoothstep(-soft - 60.0, 0.0, e);\n"
+               "    if (a + shade < 0.004) {\n"
+               "        gl_FragColor = vec4(0.0);\n"
+               "        return;\n"
+               "    }\n"
+               "    vec4 sum = vec4(0.0);\n"
+               "    if (v < 0.002) {\n"
+               "        place(o);\n"
+               "        picture();\n"
+               "        sum = gl_FragColor;\n"
+               "    } else {\n"
+               "        for (int i = 0; i < 6; i++) {\n"
+               "            place(mix(o, was, float(i) / 5.0));\n"
+               "            picture();\n"
+               "            sum += gl_FragColor;\n"
+               "        }\n"
+               "        sum /= 6.0;\n"
+               "    }\n"
+               "    float over = sum.a * a, under = sum.a * shade * (1.0 - a);\n"
+               "    gl_FragColor = vec4(sum.rgb * over / max(over + under, 0.004), over + under);\n"
                "}";
 }
 

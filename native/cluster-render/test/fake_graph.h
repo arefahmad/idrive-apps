@@ -10,6 +10,7 @@
 #define CRS_FAKE_GRAPH_H
 
 #include <algorithm>
+#include <set>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -486,6 +487,33 @@ public:
     bool animations_due() const override
     {
         return AnimTable<FakeAnimation>::any_due(pending.animations);
+    }
+    /* With driven: the animations' time is the service's, as on iDrive 7's
+     * display library: each step's time kept, one ended driven no more. */
+    bool driven = false;
+    std::vector<int64_t> drives;
+    std::map<int, int64_t> began;
+    std::set<int> ended;
+    bool drive(int64_t now_ms) override
+    {
+        if (!driven || !driving())
+            return false;
+        drives.push_back(now_ms);
+        for (const auto &kv : pending.animations) {
+            if (!kv.second.made)
+                continue;
+            const int64_t t0 = began.emplace(kv.first, now_ms).first->second;
+            if (!kv.second.a.loop && now_ms >= t0 + (int64_t)kv.second.a.t.back())
+                ended.insert(kv.first);
+        }
+        return true;
+    }
+    bool driving() const override
+    {
+        for (const auto &kv : pending.animations)
+            if (driven && kv.second.made && !ended.count(kv.first))
+                return true;
+        return false;
     }
     /* Through the backends' gate and state machine. */
     void make_animations()

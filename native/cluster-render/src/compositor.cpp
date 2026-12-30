@@ -2872,11 +2872,20 @@ void Compositor::render_target(int ti, Target &t, int64_t now_ms)
     }
     /* Layers over a scene file: its due edits go in the same flush. */
     const bool edits = t.file && stage_edits(ti, t, now_ms);
+    /* Animations whose time the service sets (Graph::drive()) move on with
+     * this flush, or are what it is for: a few dozen bytes each step. */
+    const bool idle = !wrote && !failed && !t.dirty && !edits;
+    if (t.graph && (!idle || (t.graph->driving() && now_ms - t.driven_ms >= kDriveStepMs))) {
+        t.driven_ms = now_ms;
+        if (t.graph->drive(now_ms))
+            t.dirty = true;
+    }
     if (!wrote && !failed && !t.dirty && !edits) {
         settle(ti, t, false);
         return;
     }
-    status_gen_++;
+    if (!idle)
+        status_gen_++;
     uint64_t bytes = 0;
     for (const Layer *l : staged)
         bytes += l->staged_bytes();
@@ -3512,6 +3521,8 @@ int64_t Compositor::wake_in_ms(int64_t now_ms) const
         const bool fading_in = fade_ms_ > 0 && on_screen && t.arr.wanted && t.fade < 1.0f;
         if (t.graph && (t.fading_out || fading_in || (t.fade > 0.0f && t.fade < 1.0f) || t.fade != t.applied))
             at(std::max<int64_t>(1, t.applied_ms + kFadeStepMs - now_ms));
+        if (t.graph && t.graph->driving() && slots_->flushing((int)ti))
+            at(std::max<int64_t>(1, t.driven_ms + kDriveStepMs - now_ms));
         /* due edits of a scene render() stages (flushing), and the
          * sequences it plays */
         auto s = t.file ? scenes_.find(t.file_of) : scenes_.end();

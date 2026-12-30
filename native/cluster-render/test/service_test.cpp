@@ -3625,7 +3625,7 @@ static void host_window()
     };
     const int q0 = quad();
     ok("window: the hosted video drawn through it, closed", q0 && eb.layer[video] == "shown" &&
-           g->shown.quads.at(q0).uniforms["u_open"] == std::vector<float>({0}) &&
+           g->shown.quads.at(q0).uniforms["u_open"] == std::vector<float>({0, 0, 0}) &&
            g->shown.quads.at(q0).uniforms["u_soft"][0] == 16);
     const std::vector<float> from = q0 ? g->shown.quads.at(q0).uniforms["u_from"] : std::vector<float>(4);
     ok("window: closed, the picture lies where win_x.. says, in the quad's own 0..1",
@@ -3646,10 +3646,11 @@ static void host_window()
     r.pump(60);
     const FakeAnimation *an = playing();
     ok("window: opened by one message: the renderer plays 0 to 1 over 720 ms", an && an->a.v.front() == 0 &&
-           an->a.v.back() == 1 && an->a.t.back() == 720 && !an->a.loop && an->a.t.size() > 30);
+           an->a.width == 3 && an->a.v[an->a.v.size() - 3] == 1 && an->a.t.back() == 720 + 40 && !an->a.loop && an->a.t.size() > 30);
     bool rising = an != nullptr;
-    for (size_t i = 1; an && i < an->a.v.size(); i++)
-        rising = rising && an->a.v[i] >= an->a.v[i - 1] && an->a.t[i] > an->a.t[i - 1] && an->a.v[i] - an->a.v[i - 1] < 0.08f;
+    for (size_t i = 1; an && i < an->a.t.size(); i++)
+        rising = rising && an->a.v[3 * i] >= an->a.v[3 * i - 3] && an->a.t[i] > an->a.t[i - 1] && an->a.v[3 * i] - an->a.v[3 * i - 3] < 0.1f &&
+                 an->a.v[3 * i + 1] <= an->a.v[3 * i] + 1e-6f;   /* the shutter's start behind */
     ok("window: it never goes back and never jumps", rising);
     ok("window: the producer hears nothing, nothing of the picture is written, the same quad", told == told0 &&
            g->writes == written0 && quad() == q0);
@@ -3661,13 +3662,25 @@ static void host_window()
     r.pump(40);
     an = playing();
     ok("window: closed while it opens: from where it is, not from the end", an && an->a.v.front() > 0.1f &&
-           an->a.v.front() < 0.95f && an->a.v.back() == 0 && an->a.t.back() < 720);
+           an->a.v.front() < 0.95f && an->a.v[an->a.v.size() - 3] == 0 && an->a.t.back() < 720);
     r.pump(1000);
+    /* the display's own clock not needed: the service moves its time on every
+     * 16 ms or so while it plays, with nothing else to send, then no more */
+    g->driven = true;
     h.opened = true;
     a.host(h);
     r.pump(1000);
+    int64_t gap = 0;
+    for (size_t i = 1; i < g->drives.size(); i++)
+        gap = std::max(gap, g->drives[i] - g->drives[i - 1]);
+    const size_t driven = g->drives.size();
+    const uint64_t flushed = g->flushes;
+    ok("window: the service drives its time while it plays", driven > 25 && gap <= 40 && g->drives.back() - g->drives[0] >= 720);
+    r.pump(200);
+    ok("window: and nothing more once it is there", g->drives.size() == driven && g->flushes == flushed);
+    g->driven = false;
     an = playing();
-    ok("window: opened again, it holds open", an && an->a.v.back() == 1);
+    ok("window: opened again, it holds open", an && an->a.v[an->a.v.size() - 3] == 1);
 
     /* the scene made again: open at once */
     r.svc.reset();
@@ -3678,7 +3691,7 @@ static void host_window()
     r.pump(1500);
     g = r.gpu.graph("panel");
     const int q1 = quad();
-    ok("window: after a restart open, not opening again", q1 && g->shown.quads.at(q1).uniforms["u_open"] == std::vector<float>({1}) &&
+    ok("window: after a restart open, not opening again", q1 && g->shown.quads.at(q1).uniforms["u_open"] == std::vector<float>({1, 1, 0}) &&
            !playing());
 
     /* refusals, and without one the video as ever */
