@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The map shown in full on the cluster opens and closes with motion blur, and
+  plays on clusters whose clock is not in step with the head unit's (needs
+  the cluster renderer of the same day).
+
 ## 0.21.8
 
 - Its copy of the cluster client knows whether the cluster renderer takes
