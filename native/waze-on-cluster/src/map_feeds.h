@@ -107,6 +107,8 @@ public:
      * shows, to each feed (MapFeed::set_frame_size: a layout's, or the
      * texture's), and to a feed made later. */
     void set_frame_size(uint32_t w, uint32_t h, const HudPart &hud = HudPart());
+    /* The phone's cluster stream serves layouts (MapFeed::set_layouts). */
+    void set_layouts(bool on) { if (cluster_) cluster_->set_layouts(on); layouts_ = on; }
     void offer(std::vector<uint8_t> *atlas, uint64_t id, int64_t now_ms);
     void repeat(uint64_t id, int64_t now_ms);
     /* A copy of the newest whole picture, its size and id; false while no
@@ -162,6 +164,7 @@ private:
     std::vector<uint8_t> copy_;   /* a picture on its way from one feed to the other */
     uint64_t id_ = 0;   /* the newest frame's */
     uint32_t frame_w_, frame_h_;   /* the frames' size (set_frame_size) */
+    bool layouts_ = true;          /* set_layouts */
     HudPart hud_part_;             /* and the HUD's part of them */
     bool live_ = false, frozen_ = false;
     Picture picture_ = Picture::None;

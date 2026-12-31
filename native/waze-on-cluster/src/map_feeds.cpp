@@ -45,6 +45,7 @@ void MapFeeds::follow()
         if (cluster_on) {
             cluster_.reset(new MapFeed(base_));
             cluster_->set_frame_size(frame_w_, frame_h_);
+            cluster_->set_layouts(layouts_);
             cluster_->set_stream(live_, frozen_, picture_);
             send_card();
             if (hud_ && hud_->latest(&copy_))

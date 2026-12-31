@@ -154,6 +154,10 @@ struct FeedConfig {
      * and height are multiples of 4; else as pan_blocks decides, with one
      * log line */
     bool always_packed = false;
+    /* the phone's cluster stream can switch layouts (not on iDrive 8): a
+     * host's layout is waited for; else it is not asked for, the host's part
+     * of the map is what it gets */
+    bool layouts = true;
 };
 
 /* The status the app shows (its render socket's "status" event), with
@@ -234,7 +238,7 @@ public:
     /* The card has a layer (for the tests and the status). */
     bool card_drawn() const { return card_layer_ != 0; }
     /* The map's host has a place for a card at the top, none at the bottom. */
-    bool card_top_only() const { return hosted() && host_.card_w && !host_.card_bottom; }
+    bool card_top_only() const { return placed() && host_.card_w && !host_.card_bottom; }
     /* The HUD map's size (FeedConfig::hud_width_pct), applied at once to a
      * map on the HUD. */
     void set_hud_width(unsigned pct);
@@ -261,16 +265,25 @@ public:
      * (-1: none). */
     int64_t wake_in_ms(int64_t now_ms) const;
 
+    /* Whether the phone's cluster stream serves layouts now
+     * (FeedConfig::layouts). */
+    void set_layouts(bool on) { cfg_.layouts = on; }
     /* The size of the frames from now on (FeedConfig::video's: the
      * texture's; another: a layout's) and, on the HUD, the part of them it
      * shows (unset: all), the layer made again for them when they change.
      * The header's "A layout". */
     void set_frame_size(uint32_t w, uint32_t h, const HudPart &hud = HudPart());
     /* The layout the map's host wants there (cluster-render's host event
-     * layout), while hosted and shown; else empty. */
-    std::string host_layout() const { return hosted() && host_.shown ? host_.layout : std::string(); }
+     * layout), while hosted and shown; else empty. The host wanted, not
+     * where the layer is yet (the header's "The switch"). */
+    std::string host_layout() const { return hosted() && want_.shown ? want_.layout : std::string(); }
     /* A host owns the layout even when it uses the default map. */
-    bool hosted() const { return !host_.into.empty() && !host_unusable_; }
+    bool hosted() const { return !want_.into.empty() && !host_unusable_; }
+    /* The map waits for the frames of the layout the host wants (or of the
+     * texture's size once it has none). */
+    bool waiting_for_layout() const { return waiting_; }
+    /* The longest the layer waits for them. */
+    static const int64_t kLayoutWaitMs = 2500;
     /* The newest decoded frame (the whole atlas), taken without a copy;
      * replaces one not yet sent. *atlas comes back as a buffer to fill next
      * (its size and contents undefined). A layer that scales keeps it and
@@ -338,7 +351,17 @@ private:
      * layer made again where it goes, or none while hidden. */
     void set_host(const cr::Host &h);
     /* The target the layer is on: the host's, or the feed's own. */
-    const std::string &drawn_target() const { return hosted() ? host_.into : cfg_.target; }
+    const std::string &drawn_target() const { return placed() ? host_.into : cfg_.target; }
+    /* The layer is in the host's scene (host_), not what the host wants
+     * (hosted()) while that waits for its layout. */
+    bool placed() const { return !host_.into.empty() && !host_unusable_; }
+    /* The host wanted (want_) taken: the layer made again where it goes. */
+    void apply_host();
+    /* want_ calls for frames of a layout's size (not the texture's). */
+    bool wants_layout_frames() const;
+    /* The layer, as it is shown, kept up while the next is made. */
+    bool leave_layer();
+    void follow_wait(int64_t now_ms);
     /* A layer that scales: the scaled frame to the renderer, and the newest
      * frame to the worker once the frame rate allows (offer and poll). */
     void send_pending(int64_t now_ms);
@@ -377,7 +400,10 @@ private:
     MapRect shown_part() const;
     bool hud_scales(uint32_t sw, uint32_t sh) const;
     cr::Client client_;
-    cr::Host host_;   /* the feed's target's host, from the renderer's events */
+    cr::Host want_;   /* the feed's target's host, from the renderer's events */
+    cr::Host host_;   /* the host the layer is made for: want_, but while it waits for its layout */
+    bool waiting_ = false;
+    int64_t wait_since_ms_ = -1;
     bool host_unusable_ = false;
     bool retry_ = false;           /* refused while the layer it left was still there: made again */
     bool remake_ = false;          /* the renderer refused the hosted layer: make it again, unhosted */

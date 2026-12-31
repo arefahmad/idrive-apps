@@ -121,7 +121,7 @@ MapFeed::MapFeed(const FeedConfig &cfg)
         if (op == "layer") {
             refused_ = reason;
             /* the hosted layer refused: on the feed's own target (poll) */
-            if (hosted() && ref == layer_) {
+            if (placed() && ref == layer_) {
                 host_unusable_ = true;
                 remake_ = true;
             }
@@ -150,7 +150,7 @@ void MapFeed::make_layer()
     layer_reason_.clear();
     holder_.clear();
     /* Hidden by its host: no layer anywhere, nothing sent. */
-    if (hosted() && !host_.shown)
+    if (placed() && !host_.shown)
         return;
     /* The map area: all of the map slot's scene, the centred 1088x480 of a
      * whole-panel one, a fitted centre on the HUD. */
@@ -167,11 +167,11 @@ void MapFeed::make_layer()
     cr::VideoOptions vo = cfg_.video;
     scaling_ = false;
     const uint32_t sw = q.w & ~3u, sh = q.h & ~3u;
-    const bool hosted_layout = hosted() && layout();
+    const bool hosted_layout = placed() && layout();
     if (hosted_layout) {
         /* A layout's picture, hosted: all of it in the host's rect */
         q = crk::QuadRect{0, 0, host_.w, host_.h};
-    } else if (hosted()) {
+    } else if (placed()) {
         /* Hosted: the part of the picture the host's src covers where the
          * map would be (q), where that part lands in the host's rect,
          * scaled on the head unit to at most that size. */
@@ -258,19 +258,19 @@ void MapFeed::make_layer()
     lo_.klass = "content";
     /* the map takes the slot back from the stock map; in a host's scene
      * the scene's owner decides that */
-    lo_.contend = !hosted();
+    lo_.contend = !placed();
     lo_.guide_hold = cfg_.guide_hold;
-    lo_.yield = hosted() || cfg_.target != "hud" || !cfg_.hud_keep_shown;
+    lo_.yield = placed() || cfg_.target != "hud" || !cfg_.hud_keep_shown;
     /* marked as the hosted map, so a theme hosting it from its layers draws
      * it under them (an older renderer ignores the field) */
-    lo_.hosted = hosted() ? cfg_.target : std::string();
+    lo_.hosted = placed() ? cfg_.target : std::string();
     lo_.x = hosted_layout ? host_.x : (int)q.x;
     lo_.y = hosted_layout ? host_.y : (int)q.y;
     lo_.w = q.w;
     lo_.h = q.h;
     lo_.visible = live_ && !frozen_ && picture_ == Picture::Shown;
     layer_ = client_.video(lo_, vo);
-    if (hosted())
+    if (placed())
         target_size(client_.targets, host_.into, &tw, &th);
     log_info("render: map layer on %s (%ux%u), quad %ux%u at %d,%d%s%s", lo_.target.c_str(), tw, th, q.w, q.h, lo_.x, lo_.y,
              part_.set() ? ", the part made to it by VPP on the GPU"
@@ -337,10 +337,10 @@ void MapFeed::sync_card()
      * and its video live: not before its first frame, stalled or refused.
      * Otherwise no layer at all. */
     const bool live = lo_.visible && layer_state_ != "stalled" && layer_state_ != "error" && layer_state_ != "hidden";
-    const bool placed = hosted() ? host_.card_w && (host_.card_bottom || !card_bottom_anchor_) &&
+    const bool where = placed() ? host_.card_w && (host_.card_bottom || !card_bottom_anchor_) &&
                                        layer_state_ != "waiting"
                                  : !scaling_ && !layout() && lo_.w == cfg_.video.w && lo_.h == cfg_.video.h;
-    const bool want = !card_px_.empty() && !card_refused_ && layer_ && live && placed && cfg_.target != "hud";
+    const bool want = !card_px_.empty() && !card_refused_ && layer_ && live && where && cfg_.target != "hud";
     if (!want || (card_layer_ && card_lo_.target != lo_.target)) {
         if (card_layer_)
             client_.drop(card_layer_);
@@ -369,7 +369,7 @@ void MapFeed::sync_card()
     lo.px = card_w_ / 2.0f;
     lo.py = card_bottom_anchor_ ? card_h_ : 0;
     lo.hosted = lo_.hosted;
-    if (hosted()) {
+    if (placed()) {
         /* at most as wide as the host's place, and inside its rect */
         const int half = (card_w_ + 1) / 2;
         lo.sx = lo.sy = std::min({lo.sx, host_.card_w / (2.0f * half), host_.h / (float)card_h_});
@@ -408,39 +408,124 @@ void MapFeed::fall_back(const std::string &why)
     make_layer();
 }
 
+/* The same place for the layer: all but the host's layout, which only the
+ * frames' size follows, and the turn card's place. */
+static bool same_place(const cr::Host &a, const cr::Host &b)
+{
+    cr::Host x = a;
+    x.layout = b.layout;
+    x.card_x = b.card_x;
+    x.card_top = b.card_top;
+    x.card_bottom = b.card_bottom;
+    x.card_w = b.card_w;
+    return x == b;
+}
+
+bool MapFeed::wants_layout_frames() const
+{
+    return cfg_.layouts && !want_.into.empty() && !host_unusable_ && want_.shown && !want_.layout.empty() &&
+           want_.layout != "woc/map" && want_.layout != "woc/phone";   /* the texture's size (layout_state.h) */
+}
+
+/* Keeps the layer, as it is shown, up until the next one is (the leaving
+ * layer). Not one hidden, not yet shown, nor a map the next layer hides. */
+bool MapFeed::leave_layer()
+{
+    if (!layer_ || !client_.connected() || !lo_.visible || layer_state_ != "shown" || (placed() && !host_.shown))
+        return false;
+    drop_leaving();
+    leaving_ = layer_;
+    leaving_since_ms_ = arrived_ms_ = -1;
+    layer_ = 0;
+    return true;
+}
+
 void MapFeed::set_host(const cr::Host &h)
 {
-    if (h == host_)
+    if (h == want_)
         return;
     cr::Host map = h;   /* the host's, but for the card's place */
-    map.card_x = host_.card_x;
-    map.card_top = host_.card_top;
-    map.card_bottom = host_.card_bottom;
-    map.card_w = host_.card_w;
-    const bool card_only = map == host_;
-    host_ = h;
+    map.card_x = want_.card_x;
+    map.card_top = want_.card_top;
+    map.card_bottom = want_.card_bottom;
+    map.card_w = want_.card_w;
+    const bool card_only = map == want_;
+    want_ = h;
     if (card_only) {
+        if (!waiting_)
+            host_ = h;
         sync_card();   /* the map stays as it is */
         return;
     }
     host_unusable_ = remake_ = retry_ = card_refused_ = false;
-    part_ = OutputPart();   /* the next layer's, if any */
+    waiting_ = false;
     if (!hosted())
         log_info("render: %s is not hosted any more: the map on its own target", cfg_.target.c_str());
     else
-        log_info("render: %s hosted on %s at %ux%u+%d+%d%s", cfg_.target.c_str(), h.into.c_str(), h.w, h.h,
-                 h.x, h.y, h.shown ? "" : ", hidden there: nothing sent");
+        log_info("render: %s hosted on %s at %ux%u+%d+%d%s%s%s", cfg_.target.c_str(), h.into.c_str(), h.w, h.h,
+                 h.x, h.y, h.shown ? "" : ", hidden there: nothing sent", h.layout.empty() ? "" : ", layout ",
+                 h.layout.c_str());
+    /* A layer to keep, and frames of the other kind than the host wants: the
+     * layer stays as it is until they come (follow_wait gives up). Nothing
+     * to wait for when the host only moves the card or the layout's name,
+     * hides the map or has no layer to keep. */
+    const bool frames_layout = layout();
+    const bool shown_where = placed() ? host_.shown : true;
+    if (client_.connected() && layer_ && cfg_.layouts && !same_place(host_, want_) && (want_.into.empty() || want_.shown) &&
+        wants_layout_frames() != frames_layout && shown_where && cfg_.target != "hud") {
+        waiting_ = true;
+        wait_since_ms_ = -1;
+        host_.card_x = want_.card_x;
+        host_.card_top = want_.card_top;
+        host_.card_bottom = want_.card_bottom;
+        host_.card_w = want_.card_w;
+        log_info("render: the map stays on %s until %s frames come (at most %lld ms)", drawn_target().c_str(),
+                 wants_layout_frames() ? "the layout's" : "the texture's", (long long)kLayoutWaitMs);
+        return;
+    }
+    apply_host();
+}
+
+void MapFeed::apply_host()
+{
+    waiting_ = false;
+    const cr::Host before = host_;
+    const bool was_placed = placed();
+    host_ = want_;
+    part_ = OutputPart();   /* the next layer's, if any */
+    /* the layer is where the host puts it already (the layout's name apart) */
+    if (layer_ && placed() == was_placed && (!placed() || same_place(before, host_)))
+        return;
     /* To another target: the picture it leaves stays until the new one is
      * there. Not while hidden, nor for a layer never shown. */
-    if (layer_ && client_.connected() && lo_.visible && layer_state_ == "shown" && host_.shown &&
-        lo_.target != drawn_target()) {
-        drop_leaving();
+    if (layer_ && lo_.visible && layer_state_ == "shown" && client_.connected() && (!placed() || host_.shown)) {
         keep_newest();
-        leaving_ = layer_;
-        leaving_since_ms_ = arrived_ms_ = -1;
-        layer_ = 0;
+        leave_layer();
     }
     remake_layer();
+}
+
+void MapFeed::follow_wait(int64_t now_ms)
+{
+    if (!waiting_)
+        return;
+    if (wants_layout_frames() == layout()) {   /* nothing left to wait for (the layouts gone) */
+        apply_host();
+        return;
+    }
+    if (wait_since_ms_ < 0)
+        wait_since_ms_ = now_ms;
+    if (!client_.connected() || now_ms - wait_since_ms_ < kLayoutWaitMs)
+        return;
+    if (wants_layout_frames()) {
+        /* the layout did not come: no host, the map where it is */
+        log_warn("render: the layout %s did not come in %lld ms: the map on %s instead, until the host changes",
+                 want_.layout.c_str(), (long long)kLayoutWaitMs, cfg_.target.c_str());
+        host_unusable_ = true;
+    } else {
+        log_warn("render: the map's own frames did not come in %lld ms: the map moves as it is", (long long)kLayoutWaitMs);
+    }
+    apply_host();
 }
 
 void MapFeed::drop_leaving()
@@ -493,6 +578,19 @@ void MapFeed::set_frame_size(uint32_t w, uint32_t h, const HudPart &hud)
     held_.clear();
     held_new_ = elsewhere_ = in_worker_ = false;
     held_part_ = OutputPart();
+    /* The frames the host waited for: the map goes where it wants it now. */
+    const bool arrived = waiting_ && wants_layout_frames() == layout();
+    if (arrived) {
+        waiting_ = false;
+        host_ = want_;
+        part_ = OutputPart();
+        log_info("render: the %s frames are here: the map moves to %s", layout() ? "layout's" : "texture's",
+                 drawn_target().c_str());
+    }
+    /* The layer it replaces stays up until the new one is shown (the HUD's,
+     * scaled, goes at once). */
+    if (cfg_.target != "hud")
+        leave_layer();
     if (layer_) {
         client_.drop(layer_);
         layer_ = 0;
@@ -572,7 +670,7 @@ void MapFeed::set_hud_offset(int dx, int dy)
     cfg_.hud_offset_y = placed_y_ = dy;
     uint32_t tw, th;
     /* hosted, the host places it: the offset waits for the HUD's own */
-    if (cfg_.target != "hud" || !layer_ || hosted() || !target_size(client_.targets, "hud", &tw, &th))
+    if (cfg_.target != "hud" || !layer_ || placed() || !target_size(client_.targets, "hud", &tw, &th))
         return;
     const crk::QuadRect q = quad(tw, th);
     lo_.x = (int)q.x;
@@ -584,7 +682,7 @@ void MapFeed::set_hud_offset(int dx, int dy)
 void MapFeed::set_hud_keep_shown(bool keep)
 {
     cfg_.hud_keep_shown = keep;
-    const bool yield = hosted() || cfg_.target != "hud" || !keep;
+    const bool yield = placed() || cfg_.target != "hud" || !keep;
     if (layer_ && lo_.yield != yield) {
         lo_.yield = yield;
         client_.set(layer_, lo_);
@@ -599,7 +697,7 @@ void MapFeed::set_hud_width(unsigned pct)
     cfg_.hud_width_pct = pct;
     uint32_t tw, th;
     /* hosted, the host sizes it: the width waits for the HUD's own */
-    if (cfg_.target != "hud" || !layer_ || hosted() || !target_size(client_.targets, "hud", &tw, &th))
+    if (cfg_.target != "hud" || !layer_ || placed() || !target_size(client_.targets, "hud", &tw, &th))
         return;
     /* the texture's size changes with it: a new layer at the new size */
     log_info("render: HUD map %u%% wide", pct);
@@ -628,6 +726,7 @@ void MapFeed::poll(int64_t now_ms, short revents)
         log_warn("render: the hosted layer refused: the map on %s instead, until the host changes", cfg_.target.c_str());
         remake_layer();
     }
+    follow_wait(now_ms);
     follow_seen(now_ms);
     follow_await(now_ms);
     keep_layer(now_ms);
@@ -798,7 +897,7 @@ bool MapFeed::disabled() const
 
 bool MapFeed::unseen() const
 {
-    if (hosted() && !host_.shown)
+    if (placed() && !host_.shown)
         return true;
     /* The target in a state in which the renderer writes nothing of it; and
      * only for a layer made with fresh_ms, without which the renderer would
@@ -972,7 +1071,7 @@ FeedStatus MapFeed::status(const std::string &decode, const std::string &stream)
 {
     FeedStatus s;
     s.target = drawn_target();
-    s.hosted = hosted();
+    s.hosted = placed();
     s.hud_width_pct = cfg_.hud_width_pct;
     s.hud_offset_x = placed_x_;
     s.hud_room_x = room_x_;
@@ -1007,7 +1106,7 @@ FeedStatus MapFeed::status(const std::string &decode, const std::string &stream)
         s.stream_reason = !stream.empty();
         if (stream.empty() && picture_ == Picture::Blank)
             s.reason = kWaiting;
-    } else if (hosted() && !host_.shown) {
+    } else if (placed() && !host_.shown) {
         s.state = "idle";   /* no layer: nothing sent */
         s.reason = kHostHidden;
     } else if (layer_state_ == "shown") {

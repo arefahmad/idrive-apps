@@ -352,6 +352,8 @@ public:
         }
     }
 
+    /* A session of carplay's or aapd's is taken: layouts can be had. */
+    bool served() const { return p_[kCarPlay].writer || p_[kAa].writer; }
     bool has_phone_layout() const { return p_[kCarPlay].state.has_phone_layout(); }
 
     void tick(int64_t now, const std::string &wanted, bool phone, VideoProducer *producer)
@@ -708,6 +710,7 @@ int serve(Config cfg)
         feed.set_bmw_route(guided && guidance.bmw_route());
         /* Hosts choose their own layout. A HUD on its own keeps the map alone. */
         const bool phone = card.phone() && feed.cluster() && !feed.cluster()->hosted();
+        feed.set_layouts(!id8 && layouts.served());
         if (!id8) layouts.tick(now, server.test_layout().empty() ? feed.host_layout() : server.test_layout(), phone, &producer);
         uint64_t id = 0;
         bool same = false;

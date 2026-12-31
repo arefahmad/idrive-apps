@@ -803,6 +803,324 @@ static void layout_frames()
        r.st().state == "showing" && r.st().target == "map" && r.drawing("map", f, &with) && with);
 }
 
+/* The switch to a layout and back is seamless (MapFeed's header, "The
+ * switch"): a host that wants a layout whose frames are not here yet leaves
+ * the map where it is, as it is, and wants the layout at once (host_layout);
+ * the first frame of the layout's size makes the layer in the host, and the
+ * one it leaves stays until the new one is shown. A host gone or without a
+ * layout while layout frames arrive: the same the other way. At every moment
+ * one picture, or the leaving one with it, never a blank, never a stretched
+ * one; and the wait has its limit. */
+static std::vector<uint8_t> wide_atlas(int seed, uint32_t w = 1632, uint32_t h = 512)
+{
+    std::vector<uint8_t> f((size_t)w * h * 3 / 2);
+    for (size_t i = 0; i < f.size(); i++)
+        f[i] = (uint8_t)(i < (size_t)w * h ? (i / 3 + seed * 29) & 0xff : 128);
+    return f;
+}
+
+struct SwitchView {
+    int pictures = 0;     /* visible map pictures on the map and the panel */
+    bool stretched = false;
+    std::string text;     /* "map 1088x480 at 0,0; panel ..." */
+};
+
+static SwitchView switch_view(Rig &r)
+{
+    SwitchView v;
+    for (const char *name : {"map", "panel"}) {
+        crs::FakeGraph *g = r.gpu.graph(name);
+        if (!g)
+            continue;
+        for (const auto &q : g->shown.quads) {
+            const auto t = q.second.textures.find("u_image");
+            if (!q.second.visible || t == q.second.textures.end())
+                continue;
+            const auto b = g->shown.buffers.find(t->second);
+            if (b == g->shown.buffers.end() || b->second.f != crs::TexFormat::R8)
+                continue;
+            const uint32_t bw = b->second.w, bh = b->second.h * 2 / 3;
+            v.pictures++;
+            const double shape = (double)bw / bh, quad = (double)q.second.r.w / q.second.r.h;
+            v.stretched = v.stretched || shape < quad * 0.98 || shape > quad * 1.02;
+            v.text += std::string(v.text.empty() ? "" : "; ") + name + " " + std::to_string(bw) + "x" + std::to_string(bh) +
+                      " in " + std::to_string(q.second.r.w) + "x" + std::to_string(q.second.r.h);
+        }
+    }
+    return v;
+}
+
+/* The video layers: "map 1088x480 shown, panel 1632x512 shown" */
+static std::string switch_layers(Rig &r)
+{
+    std::string t;
+    for (const crs::Layer *l : r.svc->compositor().layers()) {
+        if (std::string(l->kind()) != "video")
+            continue;
+        const crs::VideoParams &v = static_cast<const crs::VideoLayer *>(l)->video();
+        t += std::string(t.empty() ? "" : ", ") + (l->target() == r.svc->slots().index("map") ? "map " : "panel ") +
+             std::to_string(v.w) + "x" + std::to_string(v.h) + (l->params.visible ? " visible" : " hidden");
+    }
+    return t;
+}
+
+/* The newest video layer of the feed (not the theme's effect layer). */
+static const crs::Layer *switch_video(Rig &r)
+{
+    const crs::Layer *v = nullptr;
+    for (const crs::Layer *l : r.svc->compositor().layers())
+        if (std::string(l->kind()) == "video")
+            v = l;
+    return v;
+}
+
+struct SwitchRun {
+    int min_pictures = 99, max_pictures = 0;
+    bool stretched = false, both = false;
+    std::string worst;   /* what was on screen when a picture was missing */
+};
+
+static void switch_pump(Rig &r, SwitchRun *run, int64_t ms, const std::vector<uint8_t> &frame)
+{
+    for (int64_t t = 0; t < ms; t += 25) {
+        r.pump(25, &frame);
+        const SwitchView v = switch_view(r);
+        if (v.pictures < run->min_pictures)
+            run->worst = v.text;
+        run->min_pictures = std::min(run->min_pictures, v.pictures);
+        run->max_pictures = std::max(run->max_pictures, v.pictures);
+        run->stretched = run->stretched || v.stretched;
+        run->both = run->both || v.pictures > 1;
+    }
+}
+
+static void seamless_switch()
+{
+    const std::vector<uint8_t> f = atlas(21), f2 = atlas(22);
+    const std::vector<uint8_t> w1 = wide_atlas(1), w2 = wide_atlas(2);
+    const cr::EffectOptions fx{"#version 100\nvoid main(){gl_FragColor=vec4(0.0);}", "", 0};
+    cr::Host h = map_host("panel");
+    h.x = 144; h.y = 92; h.w = 1632; h.h = 512;
+    h.src_x = h.src_y = 0; h.src_w = h.src_h = 0;
+    h.layout = "aref_hub/full";
+
+    Rig r;
+    r.pump(2000, &f);
+    std::unique_ptr<cr::Client> theme(new cr::Client("theme", r.path));
+    r.other = theme.get();
+    cr::LayerOptions bg;
+    bg.target = "panel";
+    theme->effect(bg, fx);
+    r.pump(1500, &f);
+    SwitchRun run;
+    SwitchView v = switch_view(r);
+    ok("switch: the map on its own target, one picture, 1088x480",
+       switch_layers(r) == "map 1088x480 visible" && v.pictures == 1 && !r.feed->hosted());
+
+    /* a host wants a layout whose frames are not here yet */
+    const crs::Layer *before = switch_video(r);
+    theme->host(h);
+    switch_pump(r, &run, 1000, f);
+    ok("switch, wanted: the map stays where it is and as it is (same layer, own target, 1088x480, shown)",
+       switch_video(r) == before && switch_layers(r) == "map 1088x480 visible" && r.st().target == "map" &&
+           !r.st().hosted && r.st().state == "showing");
+    ok("switch, wanted: the layout is wanted at once (host_layout, hosted)",
+       r.feed->host_layout() == "aref_hub/full" && r.feed->hosted() && r.feed->waiting_for_layout());
+    ok("switch, wanted: its frames still reach the layer, one picture all the time, none stretched",
+       r.drawing("map", f, &v.stretched) && run.min_pictures == 1 && run.max_pictures == 1 && !run.stretched);
+
+    /* its first frame: the layer is made in the host, the one it leaves stays */
+    r.feed->set_frame_size(1632, 512);
+    switch_pump(r, &run, 25, w1);
+    ok("switch, arrived: the new layer on the panel at 1632x512 beside the one it leaves",
+       switch_layers(r).find("panel 1632x512 visible") != std::string::npos &&
+           switch_layers(r).find("map 1088x480 visible") != std::string::npos);
+    switch_pump(r, &run, 2500, w1);
+    bool with = false;
+    ok("switch, arrived: the map in the host's rect 1:1, the old layer gone, the map's slot released",
+       switch_layers(r) == "panel 1632x512 visible" && r.st().target == "panel" && r.st().hosted &&
+           !r.feed->waiting_for_layout() && r.drawing("panel", w1, &with) && with &&
+           r.svc->slots().status(r.svc->slots().index("map")).state == crs::TargetState::Idle);
+    v = switch_view(r);
+    ok("switch, arrived: exactly one picture at the end, 1632x512 in 1632x512", v.pictures == 1 && v.text == "panel 1632x512 in 1632x512");
+    ok("switch, arrived: never a blank, never a stretched picture, the old one covered the new one's start",
+       run.min_pictures >= 1 && !run.stretched && run.both);
+
+    /* the host goes while layout frames still arrive */
+    SwitchRun back;
+    const crs::Layer *panel_layer = switch_video(r);
+    theme->unhost("map");
+    switch_pump(r, &back, 1000, w1);
+    ok("switch, unhosted: the picture on the panel stays (same layer, 1632x512), the layout no longer wanted",
+       switch_video(r) == panel_layer && switch_layers(r) == "panel 1632x512 visible" && r.feed->host_layout().empty() &&
+           !r.feed->hosted() && r.st().target == "panel" && r.feed->waiting_for_layout());
+    ok("switch, unhosted: its frames keep coming to it, one picture", r.drawing("panel", w1, &with) && with &&
+                                                                          back.min_pictures == 1 && back.max_pictures == 1);
+    r.feed->set_frame_size(1088, 480);
+    switch_pump(r, &back, 25, f);
+    ok("switch, unhosted, the slot's frames came: the slot's layer is made beside the panel's",
+       switch_layers(r).find("map 1088x480 visible") != std::string::npos &&
+           switch_layers(r).find("panel 1632x512 visible") != std::string::npos);
+    switch_pump(r, &back, 3000, f);
+    ok("switch, unhosted, then: the panel's layer goes, the map on its own target, one picture",
+       switch_layers(r) == "map 1088x480 visible" && r.st().target == "map" && !r.st().hosted && r.drawing("map", f, &with) &&
+           with && switch_view(r).pictures == 1);
+    ok("switch, unhosted: never a blank, never stretched, the two together a while",
+       back.min_pictures >= 1 && !back.stretched && back.both);
+
+    /* quick on/off/on within the wait: nothing moves */
+    SwitchRun quick;
+    before = switch_video(r);
+    theme->host(h);
+    switch_pump(r, &quick, 300, f);
+    theme->unhost("map");
+    switch_pump(r, &quick, 300, f);
+    ok("switch, on then off within the wait: the layer untouched, nothing wanted, not waiting",
+       switch_video(r) == before && switch_layers(r) == "map 1088x480 visible" && r.feed->host_layout().empty() &&
+           !r.feed->hosted() && !r.feed->waiting_for_layout());
+    theme->host(h);
+    switch_pump(r, &quick, 200, f);
+    theme->unhost("map");
+    switch_pump(r, &quick, 100, f);
+    theme->host(h);
+    switch_pump(r, &quick, 300, f);
+    ok("switch, on/off/on: waiting again for the layout, the layer untouched",
+       switch_video(r) == before && r.feed->waiting_for_layout() && r.feed->host_layout() == "aref_hub/full" &&
+           switch_layers(r) == "map 1088x480 visible");
+
+    /* the limit: counted from the last change of the host, not from the first */
+    switch_pump(r, &quick, 2000, f);
+    ok("switch, the limit not reached yet: still waiting", r.feed->waiting_for_layout() && switch_video(r) == before);
+    switch_pump(r, &quick, 700, f);
+    ok("switch, the layout did not come: the map stays on its own target (same layer, not hosted), the layout not wanted any more",
+       !r.feed->waiting_for_layout() && switch_video(r) == before && switch_layers(r) == "map 1088x480 visible" &&
+           r.st().target == "map" && !r.st().hosted && !r.feed->hosted() && r.feed->host_layout().empty());
+    ok("switch, gave up: one picture all the time, never stretched", quick.min_pictures == 1 && quick.max_pictures == 1 && !quick.stretched);
+
+    /* a host changing twice in the wait: the second's place wins */
+    cr::Host h1 = h, h2 = h;
+    h1.x = 100;
+    h2.x = 200;
+    h2.y = 60;
+    SwitchRun twice;
+    theme->host(h1);
+    switch_pump(r, &twice, 400, f);
+    theme->host(h2);
+    switch_pump(r, &twice, 400, f);
+    ok("switch, host changed twice: still the map on its own target, waiting", switch_video(r) == before &&
+                                                                         r.feed->waiting_for_layout());
+    r.feed->set_frame_size(1632, 512);
+    switch_pump(r, &twice, 3000, w2);
+    const crs::Layer *l2 = switch_video(r);
+    ok("switch, host changed twice: the map on the panel at the second host's place only",
+       switch_layers(r) == "panel 1632x512 visible" && l2 && l2->params.rect.x == 200 && l2->params.rect.y == 60 &&
+           twice.min_pictures >= 1 && !twice.stretched);
+
+    /* a host changing its place while layout frames arrive: no wait (the same kind of frames) */
+    cr::Host moved = h2;
+    moved.x = 144;
+    moved.y = 92;
+    theme->host(moved);
+    switch_pump(r, &twice, 3000, w2);
+    l2 = switch_video(r);
+    ok("switch, the host moves while layout frames arrive: at its new place, no wait, one layer",
+       !r.feed->waiting_for_layout() && switch_layers(r) == "panel 1632x512 visible" && l2 && l2->params.rect.x == 144 &&
+           twice.min_pictures >= 1);
+
+    /* a host with no layout while layout frames arrive: same rect, the layer stays until texture frames come */
+    SwitchRun nolayout;
+    cr::Host plain = moved;
+    plain.layout.clear();
+    plain.src_x = 264; plain.src_y = 40; plain.src_w = 560; plain.src_h = 400;
+    plain.w = 560; plain.h = 400;
+    theme->host(plain);
+    switch_pump(r, &nolayout, 800, w2);
+    ok("switch, the host's layout dropped (and its part set): the picture stays, as it is, until the texture's frames come",
+       switch_layers(r) == "panel 1632x512 visible" && r.feed->host_layout().empty() && r.feed->hosted() &&
+           r.feed->waiting_for_layout());
+    r.feed->set_frame_size(1088, 480);
+    switch_pump(r, &nolayout, 3000, f);
+    ok("switch, then: the host's part of the map on the panel, the layout's layer gone",
+       r.st().hosted && r.st().target == "panel" && r.feed->part().set() == false && !r.feed->waiting_for_layout() &&
+           r.drawing("panel", crop_of(f, 264, 40, 560, 400), &with) && with && nolayout.min_pictures >= 1 && !nolayout.stretched);
+
+    /* a host that hides the map is not waited for */
+    SwitchRun hidden;
+    cr::Host hid = h;
+    hid.shown = false;
+    hid.hide = true;
+    theme->host(hid);
+    switch_pump(r, &hidden, 2500, f);
+    ok("switch, a host that hides the map: nothing waited for, no layer, no layout wanted",
+       !r.feed->waiting_for_layout() && r.feed->host_layout().empty() && switch_layers(r).empty() && r.feed->unseen());
+    theme->host(h);
+    switch_pump(r, &hidden, 300, f);
+    ok("switch, shown again with a layout: the map's frames are the texture's, so the layer on the panel is the map's own picture",
+       r.feed->hosted() && r.feed->host_layout() == "aref_hub/full");
+    theme->unhost("map");
+    r.pump(2500, &f);
+
+    /* the layout not served (iDrive 8, no session): the host gets the map's part at once */
+    r.feed->set_layouts(false);
+    SwitchRun unserved;
+    theme->host(h);
+    switch_pump(r, &unserved, 1500, f);
+    ok("switch, layouts not served: no wait, the host has its part of the map",
+       !r.feed->waiting_for_layout() && r.st().hosted && r.st().target == "panel" && unserved.min_pictures >= 1);
+    theme->unhost("map");
+    switch_pump(r, &unserved, 3000, f);
+    r.feed->set_layouts(true);
+    ok("switch, layouts not served, the host gone: the map on its own target", r.st().target == "map" && switch_layers(r) == "map 1088x480 visible");
+
+    /* hosted at a layout, the unhost's frames do not come: the map moves as it is after the limit */
+    theme->host(h);
+    r.pump(500, &f);
+    r.feed->set_frame_size(1632, 512);
+    switch_pump(r, &run, 3000, w1);
+    ok("switch, to the layout again", switch_layers(r) == "panel 1632x512 visible");
+    SwitchRun late;
+    theme->unhost("map");
+    switch_pump(r, &late, 2000, w1);
+    ok("switch, unhosted, texture frames late: still on the panel", switch_layers(r) == "panel 1632x512 visible" &&
+                                                                  r.feed->waiting_for_layout());
+    switch_pump(r, &late, 1500, w1);
+    ok("switch, unhosted, they did not come in time: the map on its own target as it is (the layout's frames fitted), the panel's layer after it",
+       !r.feed->waiting_for_layout() && r.st().target == "map" && late.min_pictures >= 1 && !late.stretched &&
+           switch_layers(r).find("map 1632x512 visible") != std::string::npos);
+    switch_pump(r, &late, 3000, w1);
+    ok("switch, then one layer on the map, one picture", switch_layers(r) == "map 1632x512 visible" && switch_view(r).pictures == 1);
+    r.feed->set_frame_size(1088, 480);
+    SwitchRun last;
+    switch_pump(r, &last, 3000, f);
+    ok("switch, the texture's frames at last: a layer of their size on the map (no blank), one picture",
+       switch_layers(r) == "map 1088x480 visible" && last.min_pictures >= 1 && last.both && !last.stretched);
+
+    /* the renderer restarts during a wait: the map comes back on its own
+     * target, the host's layout asked for again, and the layout's frames take
+     * it to the host as before */
+    SwitchRun again;
+    theme->host(h);
+    switch_pump(r, &again, 300, f);
+    r.start();
+    switch_pump(r, &again, 6000, f);
+    ok("switch, the renderer restarted during the wait: one picture again, the map somewhere, not stretched",
+       switch_view(r).pictures == 1 && !switch_view(r).stretched && r.st().state == "showing");
+    r.feed->set_frame_size(1632, 512);
+    SwitchRun after;
+    switch_pump(r, &after, 4000, w1);
+    /* (the theme's layers are not made again by its client, so no host after it) */
+    ok("switch, after the restart, no host any more: the layout's frames fitted on the map's own target, one picture, never stretched",
+       switch_layers(r) == "map 1632x512 visible" && switch_view(r).pictures == 1 && !after.stretched);
+    r.feed->set_frame_size(1088, 480);
+    switch_pump(r, &after, 3000, f);
+
+    /* the host client gone at the end */
+    r.other = nullptr;
+    theme.reset();
+    r.pump(1500, &f);
+    ok("switch: the host client gone, the map on its own target", switch_layers(r) == "map 1088x480 visible" && r.st().target == "map");
+}
+
 /* The cluster's map hosted (MapFeeds, as the service runs it): its worker
  * scales the host's part, so the service's loop is woken (wake_in_ms) to
  * take the scaled frame and draws it without waiting for another frame. */
@@ -2251,6 +2569,7 @@ static void hosted_card_setting()
 int main()
 {
     layout_frames();
+    seamless_switch();
     signal(SIGPIPE, SIG_IGN);
     setvbuf(stdout, nullptr, _IONBF, 0);
     hosting();
