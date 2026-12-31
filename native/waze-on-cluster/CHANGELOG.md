@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A host that asks for a map layout (a wide map in its own scene) no longer shows a stretched map while the phone switches: the map stays where it is, as it is, until the first frame of the layout's size arrives, then moves there, the picture it leaves staying up until the new one is shown. The same going back when the host goes or drops its layout, and for any change of a layout's size. If the layout does not come within 2.5 s the map stays on its own target, with a line in the log, until the host changes.
+- Apple's own direction card (CarPlay's full cluster page) can be placed: `phone_card` `middle` (as before), `left` or `left_small` (a narrower card at the left corner, the default), set with `{"cmd":"phone_card","place":...}` and kept across restarts. The phone draws the card; this sets only the page's safe area, which applies at the next phone connection. Needs the matching patch (libwocpatch.so) for the place to reach the phone.
+
 ## 0.21.9
 
 - The map shown in full on the cluster opens and closes with motion blur, and

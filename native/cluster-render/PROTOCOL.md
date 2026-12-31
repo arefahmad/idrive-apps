@@ -974,6 +974,22 @@ reconnect. A service whose hello has no `host_layout` 1 ignores it and its
  "layout":"my_app/wide"}
 ```
 
+The producer switches without a gap (waze-on-cluster, `MapFeed`): the host
+is taken at once as the layout wanted, but the map stays where it was,
+as it was, until the first frame of the layout's size comes from the phone
+(the layer is then made in the host, at that size, 1:1 in a rect of that
+size, and the one it leaves stays up until the new one is shown), and the
+same going back when the host ends or sends none. A layout that does not
+come within 2.5 s leaves the map on its own target until the host changes
+(the host's `host` event then still says it wanted the layout). So until
+the map's layer is in the host's scene (waze-on-cluster's status line says
+`"hosted":1` only then), the host's rect holds nothing of the map: a host that
+opens a window on it should wait for the first picture, and for 2.5 s and the
+handover after it. A host that sends the rect first and the layout a
+moment later gets the map's own picture, cropped to its rect, until the
+layout's frames come, then the layout's: send both in one `host` to have
+nothing of the map's own picture in its rect.
+
 In the client libraries: `host.layout = "my_app/wide"` (C++,
 `takes_host_layout()`), `cr.host('panel', { ..., layout: 'my_app/wide' })`
 (JS, `cr.hostLayout`).

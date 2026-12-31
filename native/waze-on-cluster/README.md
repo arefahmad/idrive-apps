@@ -183,13 +183,35 @@ stays within 450 pixels of the map, the part the cluster shows in full.
 The app's slider sends a `maneuver` example with `if_idle` while it moves:
 shown only while the navigation does not guide, ended once it does.
 
-**From map app (CarPlay)** selects the full cluster page with a 504x368
-safe area and turns off the overlay. The phone decides which directions
+**From map app (CarPlay)** selects the full cluster page, with Apple's own
+direction card, and turns off the overlay. The phone decides which directions
 to include. This choice (`carplay_card = phone`) leaves the overlay
 position for Android Auto and for builds without that layout intact.
 Off and either overlay position on CarPlay restore the map alone. The HUD
 shares the cluster's picture when both are on. A HUD on its own keeps
 the map alone.
+
+**Where Apple's card sits** (`phone_card`: `middle`, `left` or `left_small`,
+`left_small` by default). The phone draws the card and places and sizes it
+by the page's safe area (`src/phone_card_setting.h`): at its left edge, as
+wide as it, 30 px below its top; the phone's position arrow is at its bottom
+edge. `middle` is 504x368 at 286,72, the part the gauges leave (what it was
+before); `left` the same at 168,72, the card at the left corner; `left_small`
+360x368 at 168,72, a narrower card there. From 146 px on, the card's left end
+is inside the outline of the map between BMW's gauges; 168 keeps 22 px (as
+`middle` does) and the arrow 38 px (the same in each). The control command
+`{"cmd":"phone_card","place":"middle"|"left"|"left_small"}` sets it and keeps
+it across restarts in `phone_card_state_file`, which wins over the key; the
+status line has `"phone_card"`. This version does not read a local conf (the
+key is the shipped one, replaced by an update), so the command is the lasting
+way. The render writes the place to `/run/waze-on-cluster/layouts/phone_card`
+and libwocpatch.so in carplay declares `woc/phone` with it: at once with no
+phone connected, else at the phone's next connection, with no restart of
+carplay. What the tool cannot set: the card's look, height and text, and what
+it leaves out when narrower (the phone draws it), and where the phone puts the
+map's own route and arrow within the safe area (the arrow follows the safe
+area, so with the card at the left the arrow and the road ahead are left of
+the middle too).
 
 The overlay's arrows follow BMW's own: a
 heavy white way to go, the roads not taken (a fork's other branch, the
@@ -464,6 +486,23 @@ uses `woc/map` or, for the map app's own CarPlay card, `woc/phone`. With
 a host's custom layout, the HUD shows the 1088x480 part of it
 around its safe area's centre (or the largest part of that shape it has),
 scaled as `woc/map` is, so the HUD looks the same.
+
+**The switch is seamless.** A host that asks for a layout whose frames are
+not there yet (the phone still draws the 1088x480 map) is wanted at once
+(`host_layout`, so the phone is asked for the layout), but the map stays
+where it is, as it is, and keeps getting the phone's frames. The first
+frame of the layout's size makes the layer in the host (1:1 in the host's
+rect), and the layer it leaves stays up until the new one has been shown
+for 600 ms: never a stretched or a blank map. The same going back: a host
+that goes, or asks for none (or `woc/map`, `woc/phone`), while layout frames
+arrive leaves the picture on the host's target until frames of the map's
+size arrive, then makes the slot's layer, then lets the host's go. A
+layout that does not come within 2.5 s leaves the map on its own target
+until the host changes (the log says why), and a host going whose frames do
+not come moves the map as it is. A host that hides the map, a host moving
+or resizing its rect while layout frames arrive (the old layer stays up
+there too), a host only changing its layout's name, and a phone with no
+layouts (iDrive 8, no carplay session) wait for nothing.
 
 **Registering at runtime.** Layouts that depend on the app's settings go
 through `cluster_map_layouts.js` (shipped in this tool's folder; copy it
