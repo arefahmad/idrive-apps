@@ -36,8 +36,33 @@ namespace crk {
  * atlas shader's. Bytes come back exactly from the RGBA8 texels as
  * floor(s * 255 + 0.5) in highp floats, a selector byte at a time. */
 extern const char *const kBlockFragmentShader;
+/* The dictionary lookup (map_upload.h) of the 1088x480 map, and the same for
+ * a w x h picture whose index table fits (map_index_fits): the constants of
+ * the buffer's layout (its texels' width w / 2 and height h / 4, a row of
+ * blocks w / 4 wide, its first dictionary row at the index table's end).
+ * map_lookup_glsl(1088, 480) is kMapLookup; map_block_shader() the
+ * shader that draws it. Every number in them is a whole number far below
+ * 2^24, so highp floats hold it exactly; an index is divided at its centre,
+ * a margin of 0.5 / (w / 4) of a row, which the error of an approximate
+ * reciprocal (a few ulp) stays far inside, for every size map_index_fits
+ * lets through (test/block_pack_test.cpp tries every index of each). */
 extern const char *const kMapLookup;
-std::string map_block_shader();
+std::string map_lookup_glsl(uint32_t w, uint32_t h);
+std::string map_block_shader(uint32_t w = 1088, uint32_t h = 480);
+
+/* A w x h picture's dictionary map (MapUpload): the index of a block is 16
+ * bits, so the rows after the index table's hold at most 65535 blocks; a
+ * block row of the index shares a texel row with three others, so a row
+ * of blocks is an even number of them. 8 <= w <= 1920 and a multiple of 8,
+ * 16 <= h <= 720 and a multiple of 4. */
+inline uint32_t map_index_rows(uint32_t h) { return (h / 4 + 3) / 4; }
+inline bool map_index_fits(uint32_t w, uint32_t h)
+{
+    if (w < 8 || w > 1920 || w % 8 || h < 16 || h > 720 || h % 4)
+        return false;
+    const uint32_t rows = h / 4, index = map_index_rows(h);
+    return rows > index && (size_t)(rows - index) * (w / 4) <= 65535;
+}
 
 /* The buffer's size for a w x h picture (both multiples of 4). */
 inline uint32_t block_texels_w(uint32_t w) { return w / 2; }

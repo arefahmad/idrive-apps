@@ -103,7 +103,7 @@ struct VideoEdge {
 };
 /* The edge quads' effects: the atlas's colour and the packed blocks'. */
 extern const char *const kEdgeAtlasFragmentShader;
-std::string edge_block_shader(bool indexed);
+std::string edge_block_shader(bool indexed, uint32_t w = 1088, uint32_t h = 480);
 
 class VideoLayer : public Layer {
 public:
@@ -343,7 +343,7 @@ private:
     bool buffer_stale_ = false, parked_ = false, first_ = false, source_ = false;
     bool dictionary_;
     MapUpload map_;
-    bool map_banks() const { return p_.map_updates && p_.w == 1088 && p_.h == 480; }
+    bool map_banks() const { return p_.map_updates && MapUpload::supported(p_.w, p_.h); }
     std::vector<uint8_t> block_src_, packed_;
     std::vector<uint8_t> block_mask_, block_scratch_;   /* always_packed's blocks to write, packed */
     std::vector<crk::PixelRect> packed_out_;

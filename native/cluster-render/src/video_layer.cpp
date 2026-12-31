@@ -66,7 +66,7 @@ void main() {
 })";
 
 /* block_pack.cpp's colour at a point of the row */
-std::string edge_block_shader(bool indexed)
+std::string edge_block_shader(bool indexed, uint32_t w, uint32_t h)
 {
     return std::string(R"(#version 100
 precision highp float;
@@ -76,7 +76,7 @@ uniform vec4 u_edge;
 uniform vec2 u_look;
 uniform float u_opacity;
 varying vec2 v_uv;
-)" CRK_BLOCK_DECODE_GLSL) + (indexed ? crk::kMapLookup : "vec2 map_block(vec2 b) { return b; }") + R"(
+)" CRK_BLOCK_DECODE_GLSL) + (indexed ? crk::map_lookup_glsl(w, h) : std::string("vec2 map_block(vec2 b) { return b; }")) + R"(
 vec3 rgb_at(float px, float inv_tx, float by, float qy, float xmax) {
     float x = clamp(floor(px), 0.0, xmax);
     float blkx = floor(x * 0.25);
@@ -126,7 +126,7 @@ VideoLayer::VideoLayer(uint32_t id, int target, uint64_t seq, crk::UploadPacer &
     : Layer(id, target, seq, pacer), p_(p), atlas_effect_(atlas_effect), block_effect_(block_effect),
       atlas_bytes_((size_t)p.w * crk::atlas_height(p.h)), atlas_h_(crk::atlas_height(p.h)),
       planner_(p.w, crk::atlas_height(p.h), 1, crk::kTileSize, crk::kTileSize, p.dirty_threshold, p.dirty_settle_ms),
-      motion_(p.w, crk::atlas_height(p.h), 1, crk::kTileSize, crk::kTileSize, p.dirty_threshold, 0), dictionary_(dictionary)
+      motion_(p.w, crk::atlas_height(p.h), 1, crk::kTileSize, crk::kTileSize, p.dirty_threshold, 0), dictionary_(dictionary), map_(p.w, p.h)
 {
     if (p_.h % 4)
         p_.pan_blocks = false;
@@ -997,7 +997,7 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
              * even stationary RGB565 colours flicker. Let the pan settle
              * when changed tiles since the displayed frame would fit in
              * just the indices of a full packed map. */
-            staged_.small_motion = m.bytes <= MapUpload::kIndices;
+            staged_.small_motion = m.bytes <= map_.indices();
             return stage_blocks(now_ms, true);
         }
     }
@@ -1138,7 +1138,7 @@ Stage VideoLayer::stage_blocks(int64_t, bool fresh)
         staged_.raw = plan.bytes;
         const StageTimes::Mark m = step_start();
         staged_.accepted = crk::write_rects(
-            map_.pixels(staged_.next_bank).data(), 544, 4, plan.rects, &rect_scratch_,
+            map_.pixels(staged_.next_bank).data(), crk::block_texels_w(p_.w), 4, plan.rects, &rect_scratch_,
             [this, buf](const uint8_t *px, const PixelRect &r) { return g_->write(buf, r.x, r.y, r.w, r.h, px); },
             &written);
         step_end(Step::Write, m);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A map video of another size than 1088x480, up to 1920x720 (a host's wide map, 1632x512 for example), uploads as the 1088x480 map does with `map_updates`: the change from the buffer before and a dictionary of distinct 4x4 blocks, about a quarter of the direct blocks' bytes while the map pans (a synthetic street map: 1632x512 112 KB an update, 418 KB direct). Each size has its own lookup shader; the 1088x480 one is unchanged. A width that is not a multiple of 8 stays direct.
+
 ## 0.11.9
 
 - Animations (`animate`, a host's window) play on every iDrive 7 cluster: the service sets their time itself, every 16 ms while one plays, instead of leaving them to the display's clock. On a car whose cluster's clock is not in step with the head unit's, a cover never turned and a window opened only when the next message came. Hello `anim_redraw` 1.

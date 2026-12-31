@@ -54,7 +54,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdint>
+#include <cstdlib>
 #include <memory>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <set>
 #include <string>
 #include <vector>
@@ -63,6 +67,8 @@
 #include "../kit/yuv_atlas.h"
 #include "../src/compositor.h"
 #include "../src/curves.h"
+#include "../src/video_layer.h"
+#include "../src/video_window.h"
 #include "fake_graph.h"
 #include "test_ok.h"
 
@@ -515,6 +521,241 @@ static void map_stream()
         ok(reject ? "the last strip restores the complete exact map" :
                     "interrupted refinement and a refused flush recover to the newest picture",
            g->shown.quads.at(view.atlas_quad).visible && view.atlas->px == (reject ? b : c));
+    }
+}
+
+
+/* A dictionary bank read as the lookup shader reads it, in single floats
+ * (crk::map_lookup_glsl): the 8 bytes of block (bx, by) of a w x h map.
+ * recip: the quotient as a product with the reciprocal, as a GPU that
+ * divides approximately would. */
+static bool shader_block(const std::vector<uint8_t> &bank, uint32_t w, uint32_t h, uint32_t bx, uint32_t by,
+                         bool recip, uint8_t out[8])
+{
+    const float tw = (float)(w / 2), th = (float)(h / 4), bw = (float)(w / 4), half = bw * 0.5f;
+    const float x = std::fmod((float)by, 4.0f) * half + std::floor((float)bx * 0.5f);
+    const float u = (x + 0.5f) / tw, v = (std::floor((float)by * 0.25f) + 0.5f) / th;
+    const uint32_t tx = (uint32_t)std::floor(u * tw), ty = (uint32_t)std::floor(v * th);
+    const uint8_t *id = &bank[((size_t)ty * (w / 2) + tx) * 4 + (bx % 2 ? 2 : 0)];
+    const float ix = (float)id[0] + 256.0f * (float)id[1];
+    const float row = std::floor(recip ? (ix + 0.5f) * (1.0f / bw) : (ix + 0.5f) / bw);
+    const float col = ix - row * bw;
+    const size_t at = ((size_t)(crk::map_index_rows(h) + (uint32_t)row) * (w / 2) + (size_t)col * 2) * 4;
+    if (at + 8 > bank.size())
+        return false;
+    std::memcpy(out, &bank[at], 8);
+    return true;
+}
+
+/* The map's dictionary at several sizes (MapUpload(w, h)): every block of a
+ * bank comes back through the lookup, with indices past one byte, in
+ * fewer bytes than the direct blocks, and the 1088x480 constants are the
+ * ones it always had. */
+static void map_upload_sizes()
+{
+    using Bytes = std::vector<uint8_t>;
+    ok("1088x480: the constants as before", MapUpload().bytes() == MapUpload::kBytes && MapUpload().row() == MapUpload::kRow &&
+                                                MapUpload().indices() == MapUpload::kIndices && MapUpload::kIndices == 65280 &&
+                                                MapUpload::memory(1088, 480) == 3 * MapUpload::kBytes + 2 * MapUpload::kTable);
+    ok("dictionary sizes: 1088x480, 1632x512, 1632x720 and 1920x720 are supported",
+       MapUpload::supported(1088, 480) && MapUpload::supported(1632, 512) && MapUpload::supported(1632, 720) &&
+           MapUpload::supported(1920, 720) && MapUpload::supported(1280, 720));
+    ok("dictionary sizes: too wide, too high, a width not a multiple of 8 or a height not a multiple of 4 are not",
+       !MapUpload::supported(1928, 720) && !MapUpload::supported(1920, 724) && !MapUpload::supported(1084, 480) &&
+           !MapUpload::supported(1088, 478) && !MapUpload::supported(1088, 8));
+    const uint32_t sizes[][2] = {{1088, 480}, {1632, 512}, {1632, 720}, {1920, 720}, {1280, 720}, {816, 360}, {1920, 400}};
+    for (const auto &sz : sizes) {
+        const uint32_t w = sz[0], h = sz[1];
+        const std::string name = std::to_string(w) + "x" + std::to_string(h);
+        MapUpload m(w, h);
+        const size_t blocks = (size_t)(w / 4) * (h / 4);
+        Bytes src(m.bytes()), banks[2];
+        /* distinct blocks, scattered, a good part of what the dictionary
+         * holds and many past a one byte id */
+        const size_t room = (size_t)(h / 4 - crk::map_index_rows(h)) * (w / 4);
+        const size_t distinct = std::min<size_t>(30011, room * 9 / 20);
+        for (size_t i = 0; i < blocks; i++) {
+            const uint32_t d = (uint32_t)((i * 7919) % distinct);
+            for (int k = 0; k < 8; k++)
+                src[i * 8 + k] = (uint8_t)(d * (k + 3) + k * 11 + (k > 3 ? d >> 8 : d));
+        }
+        Bytes copy = src;
+        const auto plan = m.plan(copy, 0, true);
+        banks[0].assign(m.bytes(), 0);
+        crk::copy_rects(banks[0].data(), m.pixels(0).data(), w / 2, 4, plan.rects);
+        m.commit(0, true);
+        bool exact = m.indexed(0), exact_recip = m.indexed(0);
+        for (uint32_t by = 0; by < h / 4 && exact; by++)
+            for (uint32_t bx = 0; bx < w / 4; bx++) {
+                uint8_t got[8];
+                exact = exact && shader_block(banks[0], w, h, bx, by, false, got) &&
+                        !std::memcmp(got, &src[((size_t)by * (w / 4) + bx) * 8], 8);
+                exact_recip = exact_recip && shader_block(banks[0], w, h, bx, by, true, got) &&
+                              !std::memcmp(got, &src[((size_t)by * (w / 4) + bx) * 8], 8);
+            }
+        ok(("dictionary " + name + ": every block of the bank through the lookup, in single floats").c_str(), exact);
+        ok(("dictionary " + name + ": and with the quotient made from a reciprocal").c_str(), exact_recip);
+        ok(("dictionary " + name + ": in fewer bytes than the direct blocks, the index table in the first rows").c_str(),
+           plan.bytes < m.bytes() * 3 / 4 && m.indices() == (size_t)crk::map_index_rows(h) * w / 2 * 4);
+        /* a small change: only the changed blocks and their index go */
+        src[(blocks / 2) * 8] ^= 0x55;
+        copy = src;
+        m.plan(copy, 1, true);
+        m.commit(1, true);
+        copy = src;
+        const auto small = m.plan(copy, 0, true);
+        ok(("dictionary " + name + ": a changed block is a small write, not the map").c_str(),
+           m.indexed(0) && small.bytes < m.bytes() / 4);
+        /* all the indices of the table, in floats (every size's last row of the index too) */
+        const uint32_t rows = h / 4 - crk::map_index_rows(h);
+        bool all = true;
+        for (uint32_t ix = 0; ix < rows * (w / 4) && all; ix++) {
+            const float bw = (float)(w / 4);
+            const float a = std::floor(((float)ix + 0.5f) / bw), b = std::floor(((float)ix + 0.5f) * (1.0f / bw));
+            all = a == (float)(ix / (w / 4)) && b == a && (float)ix - a * bw == (float)(ix % (w / 4));
+        }
+        ok(("dictionary " + name + ": the row and column of every index exact in single floats").c_str(), all);
+    }
+}
+
+/* The shaders: the 1088x480 ones are what they always were (pinned by hash),
+ * the others carry their size's constants, and every variant, the windows'
+ * too, compiles with glslangValidator where that is installed. */
+static uint64_t fnv(const std::string &s)
+{
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static void map_shaders()
+{
+    ok("1088x480 shaders as before (hashes of the text the release before had)",
+       fnv(crk::map_block_shader()) == 0xd009aaab1774f8ebull && fnv(edge_block_shader(true)) == 0x44a2a38a126da954ull &&
+           fnv(edge_block_shader(false)) == 0x0dce10e767e0810full && fnv(window_shader(crk::map_block_shader())) == 0xad0b39c14f4a89e2ull &&
+           fnv(crk::kBlockFragmentShader) == 0x55d6c7e74da52b1bull && fnv(window_shader(crk::kAtlasFragmentShader)) == 0x8fae2f0d295677baull &&
+           crk::map_lookup_glsl(1088, 480) == crk::kMapLookup && crk::map_block_shader(1088, 480) == crk::map_block_shader());
+    const std::string wide = crk::map_lookup_glsl(1632, 512);
+    ok("1632x512 shader: its buffer 816x128, rows of 408 blocks, 32 index rows",
+       wide.find("204.0") != std::string::npos && wide.find("816.0") != std::string::npos &&
+           wide.find("128.0") != std::string::npos && wide.find("408.0") != std::string::npos &&
+           wide.find("32.0 + row") != std::string::npos && wide.find("544.0") == std::string::npos &&
+           wide.find("272.0") == std::string::npos);
+    ok("a size whose constants are another's old ones (240x120: a 120-wide buffer's)",
+       crk::map_lookup_glsl(240, 120).find("vec2(x, floor(blk.y * 0.25)) + 0.5) / vec2(120.0, 30.0)") != std::string::npos);
+
+    char dir[] = "/tmp/crs-glsl-XXXXXX";
+    if (system("command -v glslangValidator >/dev/null 2>&1") != 0 || !mkdtemp(dir)) {
+        ok("glslangValidator not installed: the shaders are not validated here", true);
+        return;
+    }
+    const uint32_t sizes[][2] = {{1088, 480}, {1632, 512}, {1632, 720}, {1920, 720}, {1280, 720}, {816, 360}};
+    std::vector<std::pair<std::string, std::string>> all = {{"atlas", crk::kAtlasFragmentShader},
+                                                            {"block", crk::kBlockFragmentShader},
+                                                            {"edge_atlas", kEdgeAtlasFragmentShader},
+                                                            {"edge_block", edge_block_shader(false)},
+                                                            {"window_atlas", window_shader(crk::kAtlasFragmentShader)},
+                                                            {"window_block", window_shader(crk::kBlockFragmentShader)}};
+    for (const auto &sz : sizes) {
+        const std::string n = std::to_string(sz[0]) + "x" + std::to_string(sz[1]);
+        all.push_back({"map_" + n, crk::map_block_shader(sz[0], sz[1])});
+        all.push_back({"edge_map_" + n, edge_block_shader(true, sz[0], sz[1])});
+        all.push_back({"window_map_" + n, window_shader(crk::map_block_shader(sz[0], sz[1]))});
+    }
+    int bad = 0;
+    for (const auto &v : all) {
+        const std::string file = std::string(dir) + "/" + v.first + ".frag";
+        FILE *f = std::fopen(file.c_str(), "w");
+        if (!f)
+            continue;
+        std::fputs(v.second.c_str(), f);
+        std::fclose(f);
+        if (system(("glslangValidator -S frag " + file + " >" + file + ".log 2>&1").c_str()) != 0) {
+            std::printf("     %s: does not compile (see %s.log)\n", v.first.c_str(), file.c_str());
+            bad++;
+        } else {
+            std::remove(file.c_str());
+            std::remove((file + ".log").c_str());
+        }
+    }
+    ok("glslangValidator accepts every shader variant, the windows' included", bad == 0);
+    if (!bad)
+        rmdir(dir);
+}
+
+/* A wide map in the compositor: its dictionary shader of its size, the
+ * lookup used (u_indexed 1) next to the 1088x480 map's, and a refused shader
+ * leaves it direct. */
+static void map_wide()
+{
+    for (const char *failure : {"", "u_indexed"}) {
+        Rig r(2000 * 1024);
+        const bool reject = *failure != 0;
+        r.gpu.reject = failure;
+        VideoParams vp;
+        vp.w = 1632;
+        vp.h = 512;
+        vp.level_bits = 0;
+        vp.map_updates = true;
+        std::string err;
+        const uint32_t id = r.comp->add_video(1, r.map, params(Klass::Content, R(0, 0, 1088, 341)), vp, r.now, &err);
+        auto *v = static_cast<VideoLayer *>(r.comp->layer(1, id));
+        ok(reject ? "1632x512 map: admitted, direct while its shader is refused" : "1632x512 map admitted with its dictionary",
+           id && v && v->dictionary() == !reject);
+        if (!v)
+            return;
+        const size_t ah = crk::atlas_height(vp.h);
+        std::vector<uint8_t> a(vp.w * ah, 120), b(vp.w * ah, 180);
+        v->offer(a.data(), r.now);
+        r.step(10);
+        v->offer(b.data(), r.now);
+        FakeGraph *g = nullptr;
+        int quad = 0;
+        for (int i = 0; i < 100 && !quad; i++) {
+            r.step(10);
+            g = r.g("map");
+            if (!g)
+                continue;
+            for (const auto &kv : g->shown.quads) {
+                auto t = kv.second.textures.find("u_image");
+                if (t == kv.second.textures.end() || !kv.second.visible)
+                    continue;
+                const FakeBuffer &fb = g->shown.buffers.at(t->second);
+                if (fb.f != TexFormat::R8 && fb.w == crk::block_texels_w(vp.w) && fb.h == crk::block_texels_h(vp.h))
+                    quad = kv.first;
+            }
+        }
+        ok(reject ? "1632x512 map: the packed blocks shown, no lookup" : "1632x512 map: the packed blocks shown through the lookup (u_indexed 1)",
+           quad && (reject ? !g->shown.quads.at(quad).uniforms.count("u_indexed")
+                           : g->shown.quads.at(quad).uniforms.at("u_indexed")[0] == 1.0f));
+        if (!reject) {
+            VideoParams vp2;   /* the 1088x480 map beside it keeps its own shader */
+            vp2.level_bits = 0;
+            vp2.map_updates = true;
+            const uint32_t id2 = r.comp->add_video(2, r.hud, params(Klass::Content, R(0, 0, 800, 480)), vp2, r.now, &err);
+            ok("the 1088x480 map beside it: admitted with its dictionary",
+               id2 && static_cast<VideoLayer *>(r.comp->layer(2, id2))->dictionary());
+        }
+    }
+    {
+        Rig r;
+        VideoParams vp;
+        vp.w = 1920;
+        vp.h = 720;
+        vp.map_updates = true;
+        std::string err;
+        const uint32_t id = r.comp->add_video(1, r.map, params(Klass::Content, R(0, 0, 1088, 408)), vp, r.now, &err);
+        ok("1920x720 map: admitted within the client's 16 MB with its dictionary (the memory counted: banks, dictionary, table)",
+           id && static_cast<VideoLayer *>(r.comp->layer(1, id))->dictionary() &&
+               MapUpload::memory(1920, 720) == 3 * (size_t)180 * 960 * 4 + 2 * MapUpload::kTable);
+        VideoParams odd = vp;
+        odd.w = 1084;   /* a multiple of 4 only: direct banks, no dictionary */
+        const uint32_t id2 = r.comp->add_video(2, r.map, params(Klass::Content, R(0, 0, 1088, 408)), odd, r.now, &err);
+        ok("a width that is not a multiple of 8: admitted, no dictionary",
+           id2 && !static_cast<VideoLayer *>(r.comp->layer(2, id2))->dictionary());
     }
 }
 
@@ -4159,6 +4400,9 @@ int main()
     packed_motion();
     map_uploads();
     map_stream();
+    map_upload_sizes();
+    map_shaders();
+    map_wide();
     map_pan();
     always_packed();
     always_packed_again();
