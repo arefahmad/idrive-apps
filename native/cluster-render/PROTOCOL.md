@@ -131,7 +131,7 @@ Kind fields:
 | | `level_bits` | 2 | low bits of each level rounded away (0-3) |
 | | `dirty_threshold` | 8 | tiles differing by at most this many levels are not written (0-64) |
 | | `settle_ms` | 1000 | such a tile is written after this long anyway (0: never) |
-| | `map_updates` | 0 | optional map hint for sparse updates, paced refinement and shared-frame coalescing. Older services ignore it. |
+| | `map_updates` | 0 | optional map hint for sparse updates, paced refinement and shared-frame coalescing; a packed map up to 1920x720 (`vw` a multiple of 8, `vh` of 4) also uploads as the change from its buffer before and as a dictionary of distinct blocks (README.md "Map updates"). Older services ignore it. |
 | | `pan_blocks` | 1 | fast motion as packed 4x4 blocks |
 | | `always_packed` | 0 | optional; 1: every write as packed 4x4 blocks, never the exact atlas. Each update is planned as an exact one (`dirty_threshold`, `settle_ms`, the tiles), and only the blocks in its tiles that changed are written, in place; the whole packed buffer goes only with the layer's first write in a scene or after a failed one, and a still picture writes nothing. Needs `pan_blocks` 1 and `vh` a multiple of 4, else it is off. A target's shared video has it only when all of its videos do. Send it only to a service whose hello has `always_packed` 1 (a service without it ignores it and writes the layer exact); a layer without it is written exact |
 | | `stall_ms` | 6000 | no frame for this long: the layer is stalled (not drawn) |
@@ -973,6 +973,22 @@ reconnect. A service whose hello has no `host_layout` 1 ignores it and its
 {"op":"host","into":"panel","target":"map","x":0,"y":0,"w":1632,"h":720,
  "layout":"my_app/wide"}
 ```
+
+The producer switches without a gap (waze-on-cluster, `MapFeed`): the host
+is taken at once as the layout wanted, but the map stays where it was,
+as it was, until the first frame of the layout's size comes from the phone
+(the layer is then made in the host, at that size, 1:1 in a rect of that
+size, and the one it leaves stays up until the new one is shown), and the
+same going back when the host ends or sends none. A layout that does not
+come within 2.5 s leaves the map on its own target until the host changes
+(the host's `host` event then still says it wanted the layout). So until
+the map's layer is in the host's scene (waze-on-cluster's status line says
+`"hosted":1` only then), the host's rect holds nothing of the map: a host that
+opens a window on it should wait for the first picture, and for 2.5 s and the
+handover after it. A host that sends the rect first and the layout a
+moment later gets the map's own picture, cropped to its rect, until the
+layout's frames come, then the layout's: send both in one `host` to have
+nothing of the map's own picture in its rect.
 
 In the client libraries: `host.layout = "my_app/wide"` (C++,
 `takes_host_layout()`), `cr.host('panel', { ..., layout: 'my_app/wide' })`

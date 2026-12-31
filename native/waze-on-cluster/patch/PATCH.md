@@ -1703,7 +1703,14 @@ to the part of the map the cluster leaves visible.
 **From map app (CarPlay)** uses `woc/phone`. With the standard 8x368 safe
 area and ShowUI available on the same display controller, a free slot
 after the catalogue gets a 1088x480 area with a 504x368 safe area at
-(286,72). It has a separate index even if a host asks for the same geometry.
+(286,72) or, when the render's `<run>/phone_card` (`wocphonecard 1`,
+`place <name>`, `safe <w> <h> <x> <y>`, `end`; phone_card_setting.h) names
+another place (`left` 504x368 at (168,72), `left_small` 360x368 at
+(168,72)), that one: read each time the areas are built, inside the map and
+at least 64x32, else the stock one. The file's change (renamed into place)
+hands Cinemo the areas again at once when no session runs, during one at the
+next connection, as the catalogue's does. The phone puts its card at the
+safe area's left edge, as wide as it, 30 px below its top. It has a separate index even if a host asks for the same geometry.
 Once the phone accepts that area, its cluster page is
 `maps:/car/instrumentcluster?showETA=yes`. Returning to any other area
 restores `maps:/car/instrumentcluster/map`. The selection applies to a

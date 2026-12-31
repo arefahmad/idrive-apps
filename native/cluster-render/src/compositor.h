@@ -974,8 +974,17 @@ private:
     uint64_t second_bytes_ = 0;
     int64_t second_ms_ = 0;
     int64_t (*clock_us_)() = nullptr;
-    int map_fx_ = 0;
-    bool map_tried_ = false;
+    /* The dictionary shaders of a map's size: the picture's (a block
+     * effect), the edge's and the window's, compiled at the first video of
+     * that size that has banks (the window's, with the first window); an
+     * effect that did not compile is 0 and the size's videos go direct. */
+    struct MapFx {
+        int block = 0, edge = 0, window = 0;
+        bool window_tried = false;
+    };
+    std::map<std::pair<uint32_t, uint32_t>, MapFx> map_fx_;
+    MapFx &map_effects(uint32_t w, uint32_t h);
+    int map_window_effect(uint32_t w, uint32_t h);
     int atlas_fx_ = 0, block_fx_ = 0, image_fx_ = 0;
     int text_fx_ = 0;   /* the text layers' (text_layer.h); 0: none */
     bool text_tried_ = false;
@@ -983,7 +992,7 @@ private:
     bool sdf_tried_ = false;
     bool sdf_effect();
     std::map<uint32_t, FontEntry> fonts_;
-    int edge_fx_[3] = {};   /* atlas, direct blocks, indexed blocks */
+    int edge_fx_[3] = {};   /* atlas, direct blocks, (indexed blocks: map_fx_) */
     bool edge_tried_ = false;
     int window_fx_[3] = {};   /* as edge_fx_ */
     bool window_tried_ = false;

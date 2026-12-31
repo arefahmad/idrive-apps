@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <system_error>
@@ -66,9 +67,39 @@ static const char *const kBlockColor = R"(    float ty = (blk.y + 0.5) * inv_tex
 static const std::string direct = std::string(kBlockHeader) + kBlockCoords + kBlockColor;
 const char *const kBlockFragmentShader = direct.c_str();
 
-std::string map_block_shader()
+std::string map_lookup_glsl(uint32_t w, uint32_t h)
 {
-    return std::string(kBlockHeader) + kMapLookup + kBlockCoords + "    blk = map_block(blk);\n" + kBlockColor;
+    if (w == 1088 && h == 480)
+        return kMapLookup;
+    char num[5][16];
+    std::snprintf(num[0], sizeof num[0], "%u.0", w / 8);                 /* half a row of blocks, the texels of a block row's indices in a texel row's quarter */
+    std::snprintf(num[1], sizeof num[1], "%u.0", w / 2);                 /* the buffer's width */
+    std::snprintf(num[2], sizeof num[2], "%u.0", h / 4);                 /* and height */
+    std::snprintf(num[3], sizeof num[3], "%u.0", w / 4);                 /* blocks in a row */
+    std::snprintf(num[4], sizeof num[4], "%u.0", map_index_rows(h));     /* the first dictionary row */
+    /* each number of the 1088x480 text swapped for the size's, in one pass
+     * (a new number may be another's old one) */
+    const char *const from[5] = {"136.0", "544.0", "120.0", "272.0", "30.0"};
+    const std::string text = kMapLookup;
+    std::string s;
+    for (size_t at = 0; at < text.size();) {
+        int hit = -1;
+        for (int i = 0; i < 5 && hit < 0; i++)
+            if (!text.compare(at, std::strlen(from[i]), from[i]))
+                hit = i;
+        if (hit < 0) {
+            s += text[at++];
+        } else {
+            s += num[hit];
+            at += std::strlen(from[hit]);
+        }
+    }
+    return s;
+}
+
+std::string map_block_shader(uint32_t w, uint32_t h)
+{
+    return std::string(kBlockHeader) + map_lookup_glsl(w, h) + kBlockCoords + "    blk = map_block(blk);\n" + kBlockColor;
 }
 
 namespace {

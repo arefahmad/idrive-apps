@@ -281,10 +281,18 @@ within one budget (`src/governor.h`, `kit/upload_pacer.h`):
   The service keeps at most one waiting shared slot and releases superseded
   pictures without copying them. It trims exact writes to changed bytes,
   subdividing small regions along 32-pixel luma and 16-sample chroma
-  boundaries when the savings cover the extra writes. A direct 1088×480
-  map compares each packed update with its destination buffer. When cheaper
-  it sends a table of distinct 4×4 blocks and their indices in that same
-  buffer. A refused map shader falls back to direct blocks. To keep colours
+  boundaries when the savings cover the extra writes. A direct map
+  (1088×480, or any packed size up to 1920×720 with a width that is a
+  multiple of 8 and a height that is a multiple of 4: a 1632×512 host map,
+  say) compares each packed update with its destination buffer. When
+  cheaper it sends a table of distinct 4×4 blocks and their indices in that
+  same buffer, the index table in the first quarter of the buffer's rows
+  and at most 65535 blocks after it (every size above fits). Each size has
+  its own lookup shader, compiled at its first layer; a refused map shader
+  falls back to direct blocks. `tools/map_bytes.cpp` measures what an
+  update of a panning map costs each way. A synthetic street map moving 4
+  px a frame: 1088×480 261 KB direct, 224 KB as changes, 71 KB as a
+  dictionary; 1632×512 418 KB, 408 KB, 112 KB. To keep colours
   steady during a pan, the cluster map stays packed for at least 250 ms
   after a large change. With only a marker moving, the exact picture can
   return when the upload budget covers it. Once motion stops, a whole

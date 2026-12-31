@@ -128,7 +128,9 @@ Compositor::~Compositor()
     }
     if (atlas_view_fx_) gpu_->drop_effect(atlas_view_fx_);
     if (block_view_fx_) gpu_->drop_effect(block_view_fx_);
-    if (map_fx_) gpu_->drop_effect(map_fx_);
+    for (auto &kv : map_fx_)
+        for (int fx : {kv.second.block, kv.second.edge, kv.second.window})
+            if (fx) gpu_->drop_effect(fx);
     if (atlas_fx_) gpu_->drop_effect(atlas_fx_);
     if (block_fx_) gpu_->drop_effect(block_fx_);
     if (image_fx_) gpu_->drop_effect(image_fx_);
@@ -198,7 +200,6 @@ bool Compositor::window_effects()
         std::string why;
         bool good = (window_fx_[0] = gpu_->effect(kQuadVertexShader, window_shader(crk::kAtlasFragmentShader).c_str(), &why)) != 0;
         good = good && (window_fx_[1] = gpu_->effect(kQuadVertexShader, window_shader(crk::kBlockFragmentShader).c_str(), &why)) != 0;
-        good = good && (!map_fx_ || (window_fx_[2] = gpu_->effect(kQuadVertexShader, window_shader(crk::map_block_shader()).c_str(), &why)) != 0);
         if (!good) {
             log_warn("compositor: no windows for hosts: %s", why.c_str());
             for (int &fx : window_fx_) {
@@ -208,6 +209,41 @@ bool Compositor::window_effects()
         }
     }
     return window_fx_[0] != 0;
+}
+
+/* The dictionary shaders of a w x h map, compiled at the first video of the
+ * size: the picture's and the edge's together (one refused, neither). */
+Compositor::MapFx &Compositor::map_effects(uint32_t w, uint32_t h)
+{
+    auto it = map_fx_.find({w, h});
+    if (it != map_fx_.end())
+        return it->second;
+    MapFx &fx = map_fx_[{w, h}];
+    std::string why;
+    fx.block = gpu_->effect(kQuadVertexShader, crk::map_block_shader(w, h).c_str(), &why);
+    if (fx.block)
+        fx.edge = gpu_->effect(kQuadVertexShader, edge_block_shader(true, w, h).c_str(), &why);
+    if (!fx.edge) {
+        log_warn("map dictionary unavailable for %ux%u: %s", w, h, why.c_str());
+        if (fx.block)
+            gpu_->drop_effect(fx.block);
+        fx.block = 0;
+    }
+    return fx;
+}
+
+/* The same size's window shader, once windows work at all; 0: none. */
+int Compositor::map_window_effect(uint32_t w, uint32_t h)
+{
+    MapFx &fx = map_effects(w, h);
+    if (!fx.window_tried && window_fx_[0] && fx.block) {
+        fx.window_tried = true;
+        std::string why;
+        fx.window = gpu_->effect(kQuadVertexShader, window_shader(crk::map_block_shader(w, h)).c_str(), &why);
+        if (!fx.window)
+            log_warn("no windows for hosts' %ux%u dictionary maps: %s", w, h, why.c_str());
+    }
+    return fx.window;
 }
 
 uint32_t Compositor::admit(uint64_t owner, int target, int64_t pixel_bytes, std::string *err)
@@ -577,24 +613,16 @@ uint32_t Compositor::add_video(uint64_t owner, int target, const LayerParams &lp
     const bool pan = vp.pan_blocks && vp.h % 4 == 0;
     const bool packed_only = pan && vp.always_packed;
     const size_t atlas = (size_t)vp.w * crk::atlas_height(vp.h);
-    const bool map = vp.map_updates && pan && !packed_only && vp.w == 1088 && vp.h == 480;
+    const bool map = vp.map_updates && pan && !packed_only && MapUpload::supported(vp.w, vp.h);
     const size_t bytes = atlas * (packed_only ? 3 : 4) + (pan ? crk::block_bytes(vp.w, vp.h) : 0) +
-                         (map ? 3 * MapUpload::kBytes + 2 * MapUpload::kTable : 0);
+                         (map ? MapUpload::memory(vp.w, vp.h) : 0);
     const uint32_t id = admit(owner, target, (int64_t)bytes + (int64_t)composites - (int64_t)now_composites, err);
     if (!id)
         return 0;
     Entry &e = layers_[id];
-    if (map && !map_tried_) {
-        map_tried_ = true;
-        std::string why;
-        map_fx_ = gpu_->effect(kQuadVertexShader, crk::map_block_shader().c_str(), &why);
-        if (map_fx_)
-            edge_fx_[2] = gpu_->effect(kQuadVertexShader, edge_block_shader(true).c_str(), &why);
-        if (!edge_fx_[2])
-            log_warn("map dictionary unavailable: %s", why.c_str());
-    }
-    const bool indexed = map && map_fx_ && edge_fx_[2];
-    VideoLayer *v = new VideoLayer(id, target, ++seq_, pacer_for(target), atlas_fx_, indexed ? map_fx_ : block_fx_,
+    const MapFx *mfx = map ? &map_effects(vp.w, vp.h) : nullptr;
+    const bool indexed = mfx && mfx->block && mfx->edge;
+    VideoLayer *v = new VideoLayer(id, target, ++seq_, pacer_for(target), atlas_fx_, indexed ? mfx->block : block_fx_,
                                    vp, now_ms, indexed);
     v->time_steps(&stage_times_);
     e.layer.reset(v);
@@ -2447,14 +2475,16 @@ void Compositor::arrange(int64_t now_ms)
                 if (ed.on() && !edge_effects())
                     ed = VideoEdge();
                 auto *video = static_cast<VideoLayer *>(e.layer.get());
-                if (video->set_edge(ed, edge_fx_[0], edge_fx_[video->dictionary() ? 2 : 1])) {
+                const bool dict = video->dictionary();
+                const VideoParams &vp = video->video();
+                if (video->set_edge(ed, edge_fx_[0], dict ? map_effects(vp.w, vp.h).edge : edge_fx_[1])) {
                     t.dirty = true;
                     mark(e, t.arr.order[pos], t);
                 }
                 VideoWindow win = window_for((int)ti, e);
-                if (win.on() && (!window_effects() || (video->dictionary() && !window_fx_[2])))
+                if (win.on() && (!window_effects() || (dict && !map_window_effect(vp.w, vp.h))))
                     win = VideoWindow();
-                if (video->set_window(win, window_fx_[0], window_fx_[video->dictionary() ? 2 : 1], now_ms)) {
+                if (video->set_window(win, window_fx_[0], dict ? map_window_effect(vp.w, vp.h) : window_fx_[1], now_ms)) {
                     t.dirty = true;
                     mark(e, t.arr.order[pos], t);
                 }

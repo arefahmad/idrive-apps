@@ -1,5 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Robert Nisipeanu */
+ * Copyright (C) 2026 Robert Nisipeanu
+ *
+ * The dictionary for a map of any size (MapUpload(w, h)) follows the idea and
+ * the shape of Cockpit+'s 1632x720 generalisation of this file
+ * (native/fullview-patch.js, GPL-3.0): the index table's rows, the texel
+ * row's width and the planner's block columns come from the size; the
+ * 1088x480 map is unchanged byte for byte. */
 #include "map_upload.h"
 
 #include <algorithm>
@@ -104,25 +110,41 @@ void trim_map(UploadPlan *plan, const uint8_t *shown, const uint8_t *frame, uint
     }
 }
 
+MapUpload::MapUpload(uint32_t w, uint32_t h)
+    : blocks_w_(w / 4), texels_w_(w / 2), row_((size_t)w / 2 * 4), indices_(crk::map_index_rows(h) * row_),
+      bytes_((size_t)h / 4 * row_)
+{
+}
+
+bool MapUpload::supported(uint32_t w, uint32_t h)
+{
+    return crk::map_index_fits(w, h);
+}
+
+size_t MapUpload::memory(uint32_t w, uint32_t h)
+{
+    return 3 * ((size_t)h / 4) * ((size_t)w / 2 * 4) + 2 * kTable;
+}
+
 size_t MapUpload::encode(const Bytes &blocks, size_t limit)
 {
-    dictionary_.resize(kBytes);
+    dictionary_.resize(bytes_);
     lookup_.assign(kTable, 0);
-    size_t end = kIndices;
-    for (size_t i = 0; i < kBytes; i += 8) {
+    size_t end = indices_;
+    for (size_t i = 0; i < bytes_; i += 8) {
         uint64_t key;
         std::memcpy(&key, &blocks[i], 8);
         uint16_t pos = (uint16_t)(((key ^ (key >> 31)) * 11400714819323198485ull) >> 48);
         unsigned probes = 0;
-        while (lookup_[pos] && std::memcmp(&dictionary_[kIndices + (lookup_[pos] - 1) * 8], &blocks[i], 8)) {
+        while (lookup_[pos] && std::memcmp(&dictionary_[indices_ + (lookup_[pos] - 1) * 8], &blocks[i], 8)) {
             if (++probes == 32)
                 return 0;
             ++pos;
         }
         if (!lookup_[pos]) {
-            if (end + 8 > limit)
+            if (end + 8 > limit || (end - indices_) / 8 >= kTable - 1)
                 return 0;
-            lookup_[pos] = (uint16_t)((end - kIndices) / 8 + 1);
+            lookup_[pos] = (uint16_t)((end - indices_) / 8 + 1);
             std::memcpy(&dictionary_[end], &blocks[i], 8);
             end += 8;
         }
@@ -130,19 +152,20 @@ size_t MapUpload::encode(const Bytes &blocks, size_t limit)
         dictionary_[i / 4] = (uint8_t)id;
         dictionary_[i / 4 + 1] = (uint8_t)(id >> 8);
     }
-    const size_t padded = (end + kRow - 1) / kRow * kRow;
+    const size_t padded = (end + row_ - 1) / row_ * row_;
     std::fill(dictionary_.begin() + end, dictionary_.begin() + padded, 0);
     return padded;
 }
 
 // A partial write addresses 8-byte blocks in the destination bank. An
 // indexed image can use a shorter prefix than its predecessor.
-static UploadPlan changes(const MapUpload::Bytes &before, const MapUpload::Bytes &after, size_t bytes)
+static UploadPlan changes(const MapUpload::Bytes &before, const MapUpload::Bytes &after, size_t bytes,
+                          uint32_t blocks_w, uint32_t texels_w, size_t row)
 {
-    const uint32_t rows = (uint32_t)(bytes / MapUpload::kRow);
+    const uint32_t rows = (uint32_t)(bytes / row);
     if (before.size() >= bytes) {
         for (unsigned tile : {4u, 8u, 16u, 32u}) {
-            crk::UploadPlanner planner(272, rows, 8, tile, tile);
+            crk::UploadPlanner planner(blocks_w, rows, 8, tile, tile);
             UploadPlan delta = planner.plan(before.data(), after.data(), 0, nullptr, nullptr, false);
             if (delta.rects.size() > kMaxWrites)
                 continue;
@@ -157,20 +180,20 @@ static UploadPlan changes(const MapUpload::Bytes &before, const MapUpload::Bytes
     }
     UploadPlan p;
     p.bytes = bytes;
-    p.rects.push_back({0, 0, 544, rows});
+    p.rects.push_back({0, 0, texels_w, rows});
     return p;
 }
 
 UploadPlan MapUpload::plan(Bytes &blocks, unsigned bank, bool index)
 {
     Bank &dst = banks_[bank];
-    UploadPlan p = changes(dst.bytes, blocks, kBytes);
+    UploadPlan p = changes(dst.bytes, blocks, bytes_, blocks_w_, texels_w_, row_);
     const size_t cost = p.bytes + kRectCost * p.rects.size();
-    const size_t limit = std::min(cost - cost / 16, kBytes - kRow);
-    const size_t n = index && limit > kIndices ? encode(blocks, limit) : 0;
+    const size_t limit = std::min(cost - cost / 16, bytes_ - row_);
+    const size_t n = index && limit > indices_ ? encode(blocks, limit) : 0;
     dst.indexed = n && n <= limit;
     if (dst.indexed) {
-        p = changes(dst.bytes, dictionary_, n);
+        p = changes(dst.bytes, dictionary_, n, blocks_w_, texels_w_, row_);
         dictionary_.resize(n);
         dst.bytes.swap(dictionary_);
     } else {

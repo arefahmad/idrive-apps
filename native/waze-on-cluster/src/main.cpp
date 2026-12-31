@@ -48,6 +48,7 @@
 #include "guide_setting.h"
 #include "cluster_nav_view.h"
 #include "guidance_link.h"
+#include "phone_card_setting.h"
 #include "turn_card_setting.h"
 #include "head_unit.h"
 #include "id8_hud.h"
@@ -84,7 +85,7 @@ const char kUnreadLocalConf[] = "/var/opt/waze-on-cluster/waze-on-cluster.local.
 
 /* turn_card_blocked: why the turn card gets no manoeuvres
  * (cluster_nav_view.h), "" when nothing keeps them away. */
-std::string status_line(const FeedStatus &s, const TurnCardSetting &card, const char *turn_card_blocked)
+std::string status_line(const FeedStatus &s, const TurnCardSetting &card, const PhoneCardSetting &phone, const char *turn_card_blocked)
 {
     return "{\"ev\":\"status\",\"state\":" + json_escape(s.state) + ",\"target\":" + json_escape(s.target) +
            ",\"page\":" + json_escape(s.page) + ",\"reason\":" + json_escape(s.reason) +
@@ -104,6 +105,7 @@ std::string status_line(const FeedStatus &s, const TurnCardSetting &card, const 
            (s.state == "native" ? std::string() : ",\"turn_card\":" + json_escape(card.name()) +
             ",\"turn_card_size_pct\":" + std::to_string(card.size_pct())) +
            (card.offers_phone() ? (card.phone() ? ",\"carplay_card\":1" : ",\"carplay_card\":0") : "") +
+           ",\"phone_card\":" + json_escape(phone.name()) +
            /* only while a cluster setting keeps the card's manoeuvres away */
            (*turn_card_blocked ? ",\"turn_card_blocked\":" + json_escape(turn_card_blocked) : std::string()) +
            /* only while BMW's own route keeps the map away */
@@ -114,7 +116,8 @@ std::string status_line(const FeedStatus &s, const TurnCardSetting &card, const 
 
 class Server : public Control::Handler {
 public:
-    Server(MapFeeds *feeds, GuideSetting *guide, TurnCardSetting *card, bool id8) : feeds_(feeds), guide_(guide), id8_(id8), card_(card) {}
+    Server(MapFeeds *feeds, GuideSetting *guide, TurnCardSetting *card, PhoneCardSetting *phone, bool id8)
+        : feeds_(feeds), guide_(guide), id8_(id8), card_(card), phone_(phone) {}
     void set_control(Control *c) { control_ = c; }
     /* The layout a test asks for (the layout command; empty: none). */
     const std::string &test_layout() const { return test_layout_; }
@@ -136,6 +139,8 @@ public:
         } else if (cmd == "turn_card" && msg.count("mode") && card_->set(msg.at("mode"))) {
             log_info("turn card: %s", msg.at("mode").c_str());
             feeds_->set_turn_card(card_->mode() != TurnCardSetting::Off, card_->mode() == TurnCardSetting::Top);
+        } else if (cmd == "phone_card" && msg.count("place") && phone_->set(msg.at("place"))) {
+            log_info("phone card: %s", msg.at("place").c_str());
         } else if (cmd == "turn_card_size" && msg.count("pct") && card_->set_size(msg.at("pct"), now_ms())) {
             feeds_->set_turn_card_size(card_->size_pct());
         } else if (cmd == "maneuver" && msg.count("kind")) {
@@ -264,6 +269,7 @@ private:
     GuideSetting *guide_;
     bool id8_;
     TurnCardSetting *card_;
+    PhoneCardSetting *phone_;
     CardChoice choice_;
     Control *control_ = nullptr;
     std::string test_layout_;
@@ -352,6 +358,8 @@ public:
         }
     }
 
+    /* A session of carplay's or aapd's is taken: layouts can be had. */
+    bool served() const { return p_[kCarPlay].writer || p_[kAa].writer; }
     bool has_phone_layout() const { return p_[kCarPlay].state.has_phone_layout(); }
 
     void tick(int64_t now, const std::string &wanted, bool phone, VideoProducer *producer)
@@ -601,7 +609,8 @@ int serve(Config cfg)
         feed.set_turn_card_size(card.size_pct());
         feed.set_turn_card(card.mode() != TurnCardSetting::Off, card.mode() == TurnCardSetting::Top);
     }
-    Server server(&feed, &guide, &card, id8);
+    PhoneCardSetting phone_card(cfg.str("phone_card"), cfg.str("phone_card_state_file"));
+    Server server(&feed, &guide, &card, &phone_card, id8);
     Control control(&server);
     server.set_control(&control);
     if (!control.listen(cfg.str("socket_path"), (unsigned)std::strtoul(cfg.str("socket_mode").c_str(), nullptr, 8),
@@ -708,6 +717,8 @@ int serve(Config cfg)
         feed.set_bmw_route(guided && guidance.bmw_route());
         /* Hosts choose their own layout. A HUD on its own keeps the map alone. */
         const bool phone = card.phone() && feed.cluster() && !feed.cluster()->hosted();
+        feed.set_layouts(!id8 && layouts.served());
+        if (!id8) phone_card.publish(kLayoutDir, now);
         if (!id8) layouts.tick(now, server.test_layout().empty() ? feed.host_layout() : server.test_layout(), phone, &producer);
         uint64_t id = 0;
         bool same = false;
@@ -809,7 +820,7 @@ int serve(Config cfg)
             active = live || control.owner_fd() >= 0 || (fs.state != "idle" && !(id8 && fs.state == "off")) ||
                      (fs.hud_state != "off" && fs.hud_state != "idle");
             if (id8) native_cluster(&fs, live);
-            status = status_line(fs, card,
+            status = status_line(fs, card, phone_card,
                                  turn_card_blocked(guided && !guidance.on_hook() && card.mode() != TurnCardSetting::Off &&
                                                        feed.card_has_map(),
                                                    guidance.guiding(), guidance.nav_view()));

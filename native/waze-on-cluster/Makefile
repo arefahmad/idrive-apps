@@ -59,7 +59,7 @@ VERSION := $(shell sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' component.json)
 # The capture, decode and map feed (own files), the kit's atlas, packing and
 # geometry, and the shared renderer's client.
 WOC_SRC = src/main.cpp src/refused.cpp src/video_producer.cpp src/freeze_watch.cpp src/alt_screen.cpp src/map_feed.cpp src/map_feeds.cpp src/atlas_scale.cpp src/control.cpp src/h264_source.cpp \
-          src/guide_setting.cpp src/turn_card.cpp src/card_font.cpp src/card_font_data.cpp src/card_pack.cpp src/turn_card_setting.cpp \
+          src/guide_setting.cpp src/turn_card.cpp src/card_font.cpp src/card_font_data.cpp src/card_pack.cpp src/turn_card_setting.cpp src/phone_card_setting.cpp \
           src/route_box.cpp src/guidance_hook.cpp src/guidance_link.cpp \
           src/keys.cpp src/map_state.cpp src/opt_in.cpp \
           src/udp_source.cpp src/avb_source.cpp src/framing_probe.cpp src/rtp_h264.cpp src/sps_info.cpp \
@@ -76,7 +76,7 @@ CPP_TESTS = $(BUILD)/host/nal_reader_test $(BUILD)/host/rtp_h264_test $(BUILD)/h
 		$(BUILD)/host/alt_screen_test $(BUILD)/host/packet_queue_test \
 		$(BUILD)/host/stream_health_test $(BUILD)/host/keyframe_ask_test $(BUILD)/host/source_crop_test \
 		$(BUILD)/host/layout_state_test \
-		$(BUILD)/host/map_rect_test $(BUILD)/host/guide_setting_test $(BUILD)/host/turn_card_test $(BUILD)/host/route_box_test $(BUILD)/host/guidance_hook_test \
+		$(BUILD)/host/map_rect_test $(BUILD)/host/phone_card_setting_test $(BUILD)/host/guide_setting_test $(BUILD)/host/turn_card_test $(BUILD)/host/route_box_test $(BUILD)/host/guidance_hook_test \
 		$(BUILD)/host/cluster_nav_view_test \
 		$(BUILD)/host/arrival_test \
 		$(BUILD)/host/decoder_test \
@@ -282,6 +282,7 @@ $(eval $(call host_test,stream_health,test/stream_health_test.cpp src/stream_hea
 $(eval $(call host_test,refused,test/refused_test.cpp src/refused.cpp src/control.cpp $(CR)/src/config.cpp $(CR)/src/log.cpp))
 $(eval $(call host_test,picture_share,test/picture_share_test.cpp src/picture_share.cpp $(CR)/src/log.cpp))
 $(eval $(call host_test,guide_setting,test/guide_setting_test.cpp src/guide_setting.cpp $(CR)/src/log.cpp))
+$(eval $(call host_test,phone_card_setting,test/phone_card_setting_test.cpp src/phone_card_setting.cpp $(CR)/src/log.cpp))
 $(eval $(call host_test,turn_card,test/turn_card_test.cpp $(CARD_SRC) src/turn_card_setting.cpp $(CR)/src/log.cpp))
 $(eval $(call host_test,guidance_hook,test/guidance_hook_test.cpp src/guidance_hook.cpp src/route_box.cpp))
 $(eval $(call host_test,atlas_scale,test/atlas_scale_test.cpp src/atlas_scale.cpp $(KIT)/yuv_atlas.cpp))

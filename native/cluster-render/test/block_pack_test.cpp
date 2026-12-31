@@ -256,8 +256,27 @@ static void test_rect_and_differs()
            !block_differs(a.data(), b.data(), W, H, 26, 10) && !block_differs(a.data(), b.data(), W, H, 25, 12));
 }
 
+/* The dictionary lookup's text for a size (map_lookup_glsl, map_index_fits). */
+static void test_map_lookup()
+{
+    ok("map lookup: 1088x480 is the text it always was", map_lookup_glsl(1088, 480) == kMapLookup &&
+                                                              map_block_shader(1088, 480) == map_block_shader());
+    ok("map lookup: index rows, a quarter of the block rows rounded up",
+       map_index_rows(480) == 30 && map_index_rows(512) == 32 && map_index_rows(720) == 45 && map_index_rows(724) == 46);
+    ok("map lookup: sizes that fit", map_index_fits(1088, 480) && map_index_fits(1632, 512) && map_index_fits(1632, 720) &&
+                                         map_index_fits(1920, 720) && map_index_fits(8 * 8, 16));
+    ok("map lookup: sizes that do not (too big, not a multiple of 8 wide or 4 high, too small)",
+       !map_index_fits(1928, 480) && !map_index_fits(1088, 724) && !map_index_fits(1084, 480) && !map_index_fits(1088, 478) &&
+           !map_index_fits(1088, 12) && !map_index_fits(0, 0));
+    const std::string a = map_lookup_glsl(1632, 512), b = map_lookup_glsl(1920, 720);
+    ok("map lookup: each size its own constants", a != b && a != std::string(kMapLookup) &&
+                                                      b.find("960.0") != std::string::npos && b.find("480.0") != std::string::npos &&
+                                                      b.find("180.0") != std::string::npos && b.find("45.0 + row") != std::string::npos);
+}
+
 int main()
 {
+    test_map_lookup();
     test_rect_and_differs();
     test_rgb_matches_atlas_shader();
     test_simd_equals_scalar();

@@ -1959,6 +1959,12 @@ static void kf_watch_start(void) {
  *     until the catalogue changes; refusing the built-ins, carplay's own
  *     area for the rest of carplay's run. Nothing is retried in a loop.
  *
+ * The place of woc/phone's safe area is the render's <run>/phone_card
+ * (lay_phone_safe, phone_card_setting.h): read each time the areas are
+ * built, and a change of the file (rename into place) is a change of what
+ * is wanted, like the catalogue's: with no session the areas are handed
+ * Cinemo again at once, during one at the phone's next connection.
+ *
  * The folders watched (run, the view socket's, the catalogue's) are there
  * before carplay starts: one missing, or a session file that cannot be
  * written, is said once and carplay keeps its own one area.
@@ -2297,6 +2303,39 @@ static int append_layout_id(char **ids, const char *id) {
     return 1;
 }
 
+/* The safe area of woc/phone, the page with Apple's own card (the phone puts
+ * the card at its left edge, as wide as it, and the position arrow at its
+ * bottom): the render's <run>/phone_card (phone_card_setting.h),
+ *   wocphonecard 1 / place <name> / safe <w> <h> <x> <y> / end,
+ * the numbers in the 1088x480 map's pixels, inside it, at least 64x32. A file
+ * missing, not whole or not so is the stock 504x368 at 286,72. Read each time
+ * the areas are built. */
+static void lay_phone_safe(uint32_t out[4]) {
+    static const uint32_t stock[4] = { 504, 368, 286, 72 };
+    char path[PATH_MAX_ + 16], text[256];
+    size_t len;
+    unsigned w, h, x, y;
+    char tail;
+    memcpy(out, stock, sizeof stock);
+    snprintf(path, sizeof path, "%s/phone_card", lp.run);
+    if (read_file(path, text, sizeof text - 1, &len) < 0) return;
+    text[len] = 0;
+    const char *at = strstr(text, "\nsafe ");
+    if (strncmp(text, "wocphonecard 1\n", 15) != 0 || !at || sscanf(at + 6, "%u %u %u %u%c", &w, &h, &x, &y, &tail) != 5 || tail != '\n' ||
+        !strstr(at, "\nend\n"))
+        return;
+    if (w < 64 || h < 32 || w > 1088 || h > 480 || x > 1088 - w || y > 480 - h) return;
+    out[0] = w; out[1] = h; out[2] = x; out[3] = y;
+}
+
+/* Whether the phone's area (the last, when t has one) is the same safe area as
+ * the one declared (a place changed in the render's file is not the same). */
+static int lay_phone_same(const struct lay_area *t, int n) {
+    if (n < 1 || strcmp(t[n - 1].ids, lay_phone) != 0 || lay_n < 1) return 1;
+    const struct lay_area *a = &t[n - 1], *b = &lay_tab[lay_n - 1];
+    return strcmp(b->ids, lay_phone) != 0 || (a->sw == b->sw && a->sh == b->sh && a->sx == b->sx && a->sy == b->sy);
+}
+
 /* The areas wanted (malloc'd, *n of them; the built-ins first) and their
  * kind (1 built-ins, 2 the catalogue's), with the catalogue's gen. */
 static struct lay_area *lay_build(int *n, int *kind, char *gen, size_t gcap) {
@@ -2342,7 +2381,9 @@ static struct lay_area *lay_build(int *n, int *kind, char *gen, size_t gcap) {
         g[LG_SW] == 8 && g[LG_SH] == 368 && g[LG_SX] == 534 && g[LG_SY] == 72 &&
         __atomic_load_n(&kf_obj, __ATOMIC_ACQUIRE) == lay_self) {
         char *id = strdup(lay_phone);
-        if (id) t[k++] = (struct lay_area){ 1088, 480, 504, 368, 286, 72, id };
+        uint32_t ps[4];
+        lay_phone_safe(ps);
+        if (id) t[k++] = (struct lay_area){ 1088, 480, ps[0], ps[1], ps[2], ps[3], id };
     }
     if (dropped) lay_say("the catalogue %s: %d layouts left out, %d areas at most", gen, dropped, LAY_MAX);
     *n = k;
@@ -2503,7 +2544,7 @@ static int lay_declare(void *self, void *info, int ours) {
         return r;
     }
     if (kind != 2) gen[0] = 0;
-    if (ours && kind == lay_kind && n == lay_n && strcmp(gen, lay_gen) == 0) {
+    if (ours && kind == lay_kind && n == lay_n && strcmp(gen, lay_gen) == 0 && lay_phone_same(t, n)) {
         free(disp);
         lay_free(t, n);
         if (kind == 1 && strcmp(lay_fell, lay_fell_said) != 0) lay_session_file("");
@@ -2858,6 +2899,7 @@ static int lay_io(void *chan, int cond, void *data) {
                 settle = req = 1;
             } else if (e->len) {
                 if (e->wd == lay_wd_run && strcmp(e->name, "request") == 0) req = 1;
+                if (e->wd == lay_wd_run && strcmp(e->name, "phone_card") == 0) settle = 1;
                 if ((e->wd == lay_wd_view && strcmp(e->name, vb) == 0) || (e->wd == lay_wd_cat && strcmp(e->name, cb) == 0)) settle = 1;
             }
             i += (ssize_t)(sizeof *e + e->len);
