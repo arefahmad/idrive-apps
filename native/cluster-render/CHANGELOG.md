@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `jpeg` writes into an `rgba8` asset too (hello `jpeg` 4): an effect layer can mix two covers under one edge.
+
 ## 0.11.10
 
 - A map video of another size than 1088x480, up to 1920x720 (a host's wide map, 1632x512 for example), uploads as the 1088x480 map does with `map_updates`: the change from the buffer before and a dictionary of distinct 4x4 blocks, about a quarter of the direct blocks' bytes while the map pans (a synthetic street map: 1632x512 112 KB an update, 418 KB direct). Each size has its own lookup shader; the 1088x480 one is unchanged. A width that is not a multiple of 8 stays direct.

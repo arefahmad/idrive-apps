@@ -282,16 +282,23 @@ private:
         if (line == next_turn_)
             return;
         next_turn_ = line;
-        static const std::string path = "/dev/shm/waze-on-cluster/next_turn.json", tmp = path + ".tmp";
-        FILE *f = std::fopen(tmp.c_str(), "w");
-        if (!f)
-            return;
-        const bool ok = std::fputs(line.c_str(), f) >= 0;
-        if (std::fclose(f) == 0 && ok) {
-            chmod(tmp.c_str(), 0644);
-            rename(tmp.c_str(), path.c_str());
+        /* straight in /dev/shm: /dev/shm/waze-on-cluster is patchd's (root),
+         * and this service runs as the HMI's user */
+        static const std::string path = "/dev/shm/waze-next-turn.json", tmp = path + ".tmp";
+        unlink(tmp.c_str());
+        const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+        bool ok = fd >= 0 && write(fd, line.data(), line.size()) == (ssize_t)line.size();
+        if (fd >= 0) {
+            fchmod(fd, 0644);
+            ok = close(fd) == 0 && ok;
+        }
+        ok = ok && rename(tmp.c_str(), path.c_str()) == 0;
+        if (!ok && !next_turn_said_) {
+            next_turn_said_ = true;
+            log_warn("next turn: cannot write %s: %s; an app's glass plate has no directions", path.c_str(), std::strerror(errno));
         }
     }
+    bool next_turn_said_ = false;
     std::string next_turn_;
 
     MapFeeds *feeds_;

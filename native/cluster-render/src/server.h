@@ -183,6 +183,7 @@ public:
     static bool valid_layout(const std::string &s);
 private:
     /* set, uniform, bind, part, transform, animate and stop. */
+    void op_jpeg(Client &c, uint32_t ref, ImageLayer *im, Asset *as, const cr::Json &j);
     void op_on_layer(Client &c, const std::string &op, uint32_t ref, Layer *l, const cr::Json &j);
     void op_uniform(Client &c, uint32_t ref, Layer *l, uint32_t part, const cr::Json &j);
     bool apply(Layer *l, const cr::Json &j, std::string *err);

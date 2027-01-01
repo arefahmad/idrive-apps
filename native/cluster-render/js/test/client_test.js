@@ -858,6 +858,17 @@ async function main() {
         ovl.jpeg(back, '/etc/passwd', { blur: 2 });
         ok('jpeg: a file outside the covers folder is refused',
             await until(() => eo.refused.some((r) => r.indexOf('a cover is a .jpg file') >= 0), 1000));
+        /* two covers as assets, one effect over both (jpeg 4): the widget's change from one to the next */
+        const two = [0, 1].map(() => ovl.asset({ target: 'panel', format: 'rgba8', w: 50, h: 40, sampling: 'bilinear' }));
+        const mix = ovl.effect({ target: 'panel', klass: 'content', x: 200, y: 100, w: 100, h: 80, fs: 'precision mediump float;varying vec2 v_uv;uniform sampler2D u_0;uniform sampler2D u_1;uniform vec2 u_w;void main(){gl_FragColor=texture2D(u_0,v_uv)*u_w.x+texture2D(u_1,v_uv)*u_w.y;}' });
+        two.forEach((a, i) => ovl.bind(mix, 'u_' + i, a));
+        ovl.uniform(mix, 'u_w', [0.5, 0.5]);
+        const n0 = eo.refused.length;
+        ok('jpeg: into an asset, with a mask', ovl.jpegAssets && two.every((a) => ovl.jpeg(a, jpegDir + 'cover_1.jpg', { blur: 2, dim: 0.6, mask: mask })));
+        ovl.set(mix, { visible: true });
+        ok('jpeg: an effect drawn from both assets, nothing refused', await until(() => eo.layer[mix] === 'shown', 1000) && eo.refused.length === n0);
+        ok('jpeg: not into an r8 asset', !ovl.jpeg(mask, jpegDir + 'cover_1.jpg'));
+        ovl.drop(mix); two.forEach((a) => ovl.drop(a));
         [cov, back, mask, small].forEach((r) => ovl.drop(r));
         fs.unlinkSync(jpegDir + 'cover_1.jpg');
     }

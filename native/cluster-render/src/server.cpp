@@ -1327,7 +1327,7 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
                                  {"host_card", "1"},
                                  {"fresh_ms", "1"},
                                  {"canvas", "1"},
-                                 {"jpeg", "3"},
+                                 {"jpeg", "4"},
                                  {"curves", "1"},
                                  {"nodes", "1"},
                                  {"draw", "1"},
@@ -1459,6 +1459,14 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
     if (std::find(std::begin(ops), std::end(ops), op) == std::end(ops)) {
         error(c, op, ref, "unknown op");
         return;
+    }
+    if (op == "jpeg" && !l) {
+        auto a = c.assets.find(ref);
+        Asset *as = a == c.assets.end() ? nullptr : comp_->asset(c.id, a->second);
+        if (as) {
+            op_jpeg(c, ref, nullptr, as, j);
+            return;
+        }
     }
     if (!l) {
         error(c, op, ref, "no such layer");
@@ -2092,6 +2100,59 @@ void Server::op_edit(Client &c, uint32_t ref, const cr::Json &j)
         error(c, "edit", ref, p.reason, p.line);
 }
 
+/* A cover the car's media service wrote: decoded here (jpeg_file.h), fitted to an image layer, or to an rgba8 asset
+ * (jpeg 4) so an effect layer draws with it. */
+void Server::op_jpeg(Client &c, uint32_t ref, ImageLayer *im, Asset *as, const cr::Json &j)
+{
+    std::string err;
+    if (as && (as->bpp() != 4 || as->immutable())) {
+        error(c, "jpeg", ref, "only an image layer or an rgba8 asset takes a jpeg");
+        return;
+    }
+    const uint32_t w = im ? im->width() : as->params().w, h = im ? im->height() : as->params().h;
+    double crop = 1, radius = 0;
+    if (!num(j, "crop", 0.25, 1, &crop, &err) || !num(j, "radius", 0, 1024, &radius, &err)) {
+        error(c, "jpeg", ref, err);
+        return;
+    }
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    /* a backdrop (jpeg 2): blurred, dimmed and shaped by an r8 asset of the layer's size, here, not in the client */
+    double blur = 0, dim = 1, mask_ref = 0;
+    if (!num(j, "blur", 0, 256, &blur, &err) || !num(j, "dim", 0, 1, &dim, &err) ||
+        !num(j, "mask", 0, 4294967295.0, &mask_ref, &err)) {
+        error(c, "jpeg", ref, err);
+        return;
+    }
+    const uint8_t *mask = nullptr;
+    if (mask_ref) {
+        auto a = c.assets.find((uint32_t)mask_ref);
+        const Asset *at = a == c.assets.end() ? nullptr : comp_->asset(c.id, a->second);
+        if (!at || at->bpp() != 1 || at->params().w != w || at->params().h != h || !at->have() ||
+            at->pixels().size() < (size_t)w * h) {
+            error(c, "jpeg", ref, "a mask is an r8 asset of the layer's size, its pixels sent");
+            return;
+        }
+        mask = at->pixels().data();
+    }
+    std::vector<uint8_t> px;
+    if (!cr::jpeg_fit(str(j, "path"), w, h, crop, mask ? 0 : (uint32_t)radius, &px, &err)) {
+        error(c, "jpeg", ref, err);
+        return;
+    }
+    if (blur > 0 || dim < 1 || mask)
+        cr::jpeg_backdrop(&px, w, h, (uint32_t)(blur + 0.5), dim, mask);
+    if (!(im ? im->update({}, px.data(), px.size(), &err) : as->update({}, px.data(), px.size(), &err))) {
+        error(c, "jpeg", ref, err);
+        return;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    status_gen_++;
+    const long us = (t1.tv_sec - t0.tv_sec) * 1000000L + (t1.tv_nsec - t0.tv_nsec) / 1000;
+    log_info("client %llu (%s): jpeg into %s %u (%ux%u) in %ld us", (unsigned long long)c.id, c.app.c_str(),
+             im ? "layer" : "asset", ref, w, h, us);
+}
+
 void Server::op_on_layer(Client &c, const std::string &op, uint32_t ref, Layer *l, const cr::Json &j)
 {
     std::string err;
@@ -2103,53 +2164,10 @@ void Server::op_on_layer(Client &c, const std::string &op, uint32_t ref, Layer *
     const uint32_t part = (uint32_t)part_d;
     const bool mesh = l->layer_kind() == LayerKind::Mesh;
     if (op == "jpeg") {
-        /* a cover the car's media service wrote: decoded here, fitted to the image layer (jpeg_file.h) */
-        if (l->layer_kind() != LayerKind::Image) {
-            error(c, op, ref, "only an image layer takes a jpeg");
-            return;
-        }
-        ImageLayer *im = static_cast<ImageLayer *>(l);
-        double crop = 1, radius = 0;
-        if (!num(j, "crop", 0.25, 1, &crop, &err) || !num(j, "radius", 0, 1024, &radius, &err)) {
-            error(c, op, ref, err);
-            return;
-        }
-        struct timespec t0, t1;
-        clock_gettime(CLOCK_MONOTONIC, &t0);
-        /* a backdrop (jpeg 2): blurred, dimmed and shaped by an r8 asset of the layer's size, here, not in the client */
-        double blur = 0, dim = 1, mask_ref = 0;
-        if (!num(j, "blur", 0, 256, &blur, &err) || !num(j, "dim", 0, 1, &dim, &err) ||
-            !num(j, "mask", 0, 4294967295.0, &mask_ref, &err)) {
-            error(c, op, ref, err);
-            return;
-        }
-        const uint8_t *mask = nullptr;
-        if (mask_ref) {
-            auto a = c.assets.find((uint32_t)mask_ref);
-            const Asset *at = a == c.assets.end() ? nullptr : comp_->asset(c.id, a->second);
-            if (!at || at->bpp() != 1 || at->params().w != im->width() || at->params().h != im->height() || !at->have() ||
-                at->pixels().size() < (size_t)im->width() * im->height()) {
-                error(c, op, ref, "a mask is an r8 asset of the layer's size, its pixels sent");
-                return;
-            }
-            mask = at->pixels().data();
-        }
-        std::vector<uint8_t> px;
-        if (!cr::jpeg_fit(str(j, "path"), im->width(), im->height(), crop, mask ? 0 : (uint32_t)radius, &px, &err)) {
-            error(c, op, ref, err);
-            return;
-        }
-        if (blur > 0 || dim < 1 || mask)
-            cr::jpeg_backdrop(&px, im->width(), im->height(), (uint32_t)(blur + 0.5), dim, mask);
-        if (!im->update({}, px.data(), px.size(), &err)) {
-            error(c, op, ref, err);
-            return;
-        }
-        clock_gettime(CLOCK_MONOTONIC, &t1);
-        status_gen_++;
-        const long us = (t1.tv_sec - t0.tv_sec) * 1000000L + (t1.tv_nsec - t0.tv_nsec) / 1000;
-        log_info("client %llu (%s): jpeg into layer %u (%ux%u) in %ld us", (unsigned long long)c.id, c.app.c_str(), ref,
-                 im->width(), im->height(), us);
+        if (l->layer_kind() != LayerKind::Image)
+            error(c, op, ref, "only an image layer or an rgba8 asset takes a jpeg");
+        else
+            op_jpeg(c, ref, static_cast<ImageLayer *>(l), nullptr, j);
         return;
     }
     if (op == "text") {

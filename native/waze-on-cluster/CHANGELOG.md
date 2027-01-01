@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Cluster Render 0.11.11: a cover file can go into an asset an effect draws with.
+- The next manoeuvre for an app that draws it is in `/dev/shm/waze-next-turn.json`; the service could not write where 0.21.11 put it.
+
 ## 0.21.11
 
 - Apple's own direction card, and an app's map layout, are offered to the phone again after they were left out for two short connections in a row: once a connection has shown a picture, at most three times. They stayed out until the head unit restarted, with the built-in turn card in their place.

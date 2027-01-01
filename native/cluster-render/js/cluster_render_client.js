@@ -361,6 +361,7 @@ class ClusterRender extends EventEmitter {
             this.texts = ev.text === 1;
             this.jpegs = ev.jpeg >= 1;   /* the service decodes cover files itself (jpeg) */
             this.jpegShared = ev.jpeg >= 3;   /* ... also from the folder the apps share covers in, /tmp/aref_covers */
+            this.jpegAssets = ev.jpeg >= 4;   /* ... and into an rgba8 asset, for an effect layer to draw with */
             this.jpegBackdrops = ev.jpeg >= 2;   /* ... and makes a backdrop of one (jpeg blur, dim, mask) */
             this.overOrder = ev.over_order === 1;   /* takes a scene's over_order */
             this.cuts = ev.cutout === 1;   /* takes cut-outs (cutout()) */
@@ -1091,7 +1092,7 @@ class ClusterRender extends EventEmitter {
      */
     jpeg(ref, path, opts) {
         const l = this.layers.get(ref);
-        if (!l || l.kind !== 'image' || !this.jpegs) return false;
+        if (!l || !this.jpegs || (l.kind !== 'image' && !(l.kind === 'asset' && l.bpp === 4 && this.jpegAssets))) return false;
         const m = { op: 'jpeg', ref: ref, path: String(path) };
         if (opts && opts.crop !== undefined) m.crop = opts.crop;
         if (opts && opts.radius !== undefined) m.radius = opts.radius;
