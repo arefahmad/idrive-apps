@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.21.11
+
 - Apple's own direction card, and an app's map layout, are offered to the phone again after they were left out for two short connections in a row: once a connection has shown a picture, at most three times. They stayed out until the head unit restarted, with the built-in turn card in their place.
 - A glass plate over a hosted map: a host whose layout is named `<owner>/glass` gives its place for the turn card (`card_top` and `card_bottom` both set) to a plate the map shows through blurred, as on Apple Maps' own card (`src/glass_plate.h`). The blur is a 72x16 picture a map frame, made here, so the cluster blurs nothing. The next manoeuvre is in `/dev/shm/waze-on-cluster/next_turn.json` for the app that draws on the plate.
 
