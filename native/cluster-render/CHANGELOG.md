@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.11
+
 - `jpeg` writes into an `rgba8` asset too (hello `jpeg` 4): an effect layer can mix two covers under one edge.
 
 ## 0.11.10
