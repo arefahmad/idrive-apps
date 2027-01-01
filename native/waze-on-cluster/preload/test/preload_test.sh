@@ -576,6 +576,9 @@ case "$out" in *"sir 2 areas 1 px 1088x480"*) grep -q 'refused the built-in layo
 out=$(lrun "$W/pl" 500 "0:cat=$CAT" "100:ev=i" "150:ev=f" "300:ev=i" "350:ev=f")
 echo "$out" | grep -q 'sir 3 areas 2 px 1920x720' && grep -q '^gen builtin fallback 0123456789abcdef$' "$LW/run/carplay.session" \
     && ok "layouts: two failed connections with the catalogue and phone area fall back to the map and panel together" || bad "layouts combined refusal: '$out' $(cat "$W/err")"
+out=$(lrun "$W/pl" 900 "0:cat=$CAT" "100:ev=i" "150:ev=f" "300:ev=i" "350:ev=f" "500:ev=i" "550:ev=s" "600:ev=v" "700:ev=f")
+echo "$out" | grep -q 'sir 4 areas 5 px 1920x720' && grep -q '^gen 0123456789abcdef$' "$LW/run/carplay.session" && grep -q 'every area offered again (1 of 3)' "$W/err" \
+    && ok "layouts: after a good session what two failed ones left out is offered again" || bad "layouts offered again: '$out' $(cat "$LW/run/carplay.session" "$W/err")"
 out=$(lrun "$W/pl" 900 "0:cat=$CAT" "100:ev=i" "150:ev=f" "300:ev=i" "350:ev=f" "500:ev=i" "550:ev=f" "700:ev=i" "750:ev=f")
 case "$out" in *"sir 4 areas 1 px 1088x480"*) grep -q 'refused the catalogue 0123456789abcdef: the built-in layouts' "$W/err" \
     && grep -q 'refused the built-in layouts: carplay.s one area' "$W/err" \

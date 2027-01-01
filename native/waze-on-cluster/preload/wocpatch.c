@@ -2021,6 +2021,8 @@ static char lay_fell[24];                 /* the built-ins in place of this cata
 static char lay_fell_said[24];            /* lay_fell as the session file says it */
 static char lay_refused_gen[24];          /* a catalogue the phone or Cinemo refused */
 static int lay_builtins_refused, lay_cinemo_refused, lay_phone_refused;
+static int lay_forgiven;   /* refusals taken back after a good session, at most LAY_FORGIVE */
+#define LAY_FORGIVE 3
 static const char lay_phone[] = "woc/phone";
 static void *lay_info, *lay_self;         /* carplay's last info and object */
 static int lay_ino = -1, lay_wd_run = -1, lay_wd_view = -1, lay_wd_cat = -1, lay_main, lay_main_bad;
@@ -2834,7 +2836,19 @@ static void lay_events(const char *b, ssize_t n) {
             lay_session = 0;
             lay_reset_page(NULL);
             settle = 1;
-            if (!lay_n || lay_saw || now - lay_t0 >= LAY_SHORT_MS) { lay_refusals = 0; break; }
+            if (!lay_n || lay_saw || now - lay_t0 >= LAY_SHORT_MS) {
+                lay_refusals = 0;
+                /* two short sessions in a row are often only the phone coming
+                 * and going (the car started, a call): after one with a
+                 * picture what was left out is offered again */
+                if (lay_saw && (lay_phone_refused || lay_refused_gen[0]) && lay_forgiven < LAY_FORGIVE) {
+                    lay_forgiven++;
+                    lay_phone_refused = 0;
+                    lay_refused_gen[0] = 0;
+                    lay_say("a good session: every area offered again (%d of %d)", lay_forgiven, LAY_FORGIVE);
+                }
+                break;
+            }
             lay_say("a session ended after %ld ms with no cluster picture (%d)", now - lay_t0, ++lay_refusals);
             if (lay_refusals < 2) break;
             lay_refusals = 0;
