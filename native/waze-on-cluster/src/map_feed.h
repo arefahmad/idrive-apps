@@ -390,6 +390,10 @@ private:
     /* The card's layer made, moved, shown, hidden or dropped to match the
      * card set and the map's layer. */
     void sync_card();
+    /* The glass plate a host's layout asks for (glass_plate.h): its layer and
+     * tiny picture made, moved or dropped as the card's are. */
+    void sync_glass(bool live);
+    void glass_frame(const std::vector<uint8_t> &atlas);
 
     FeedConfig cfg_;
     uint32_t tex_w_, tex_h_;   /* the texture's size: frames of another are a layout's */
@@ -432,6 +436,10 @@ private:
     bool card_refused_ = false;   /* the renderer refused its layer: none until the card is set again */
     uint32_t card_layer_ = 0;
     cr::LayerOptions card_lo_;
+    uint32_t glass_layer_ = 0, glass_asset_ = 0;
+    cr::LayerOptions glass_lo_;
+    std::vector<uint8_t> glass_px_, glass_new_;
+    bool glass_refused_ = false;   /* until the host changes */
     bool show_due_ = false;   /* visible once the frame waiting has gone */
     /* The newest frame, while held_new_; on a layer that scales, once there
      * is one, unless another feed or the worker has it. */

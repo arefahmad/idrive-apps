@@ -84,6 +84,7 @@ struct Maneuver {
  * "roundabout", "arrive", "arrive_left", "arrive_right", "other", "none");
  * false for another name. */
 bool maneuver_kind(const std::string &name, Maneuver::Kind *out);
+const char *maneuver_name(Maneuver::Kind kind);   /* the same names back */
 
 /* The widest the card shows on the map, its layer scaled by the owner's
  * size (75-150%): within the part the cluster shows in full. */

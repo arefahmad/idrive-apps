@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Robert Nisipeanu
 #include "map_feed.h"
 
+#include "glass_plate.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -103,6 +105,13 @@ MapFeed::MapFeed(const FeedConfig &cfg)
         budget_reason_ = reason;
     };
     client_.on_error = [this](const std::string &op, uint32_t ref, const std::string &reason) {
+        if (ref && (ref == glass_layer_ || ref == glass_asset_)) {
+            /* the map stays as it is, without its plate */
+            log_warn("render: glass plate: %s refused: %s", op.c_str(), reason.c_str());
+            glass_refused_ = true;
+            sync_glass(false);
+            return;
+        }
         if (card_layer_ && ref == card_layer_) {
             /* the map stays as it is without its card */
             log_warn("render: turn card: %s refused: %s", op.c_str(), reason.c_str());
@@ -340,7 +349,9 @@ void MapFeed::sync_card()
     const bool where = placed() ? host_.card_w && (host_.card_bottom || !card_bottom_anchor_) &&
                                        layer_state_ != "waiting"
                                  : !scaling_ && !layout() && lo_.w == cfg_.video.w && lo_.h == cfg_.video.h;
-    const bool want = !card_px_.empty() && !card_refused_ && layer_ && live && where && cfg_.target != "hud";
+    const bool plate = placed() && glass_layout(host_.layout);
+    sync_glass(plate && layer_ && live && layer_state_ != "waiting");
+    const bool want = !card_px_.empty() && !card_refused_ && layer_ && live && where && !plate && cfg_.target != "hud";
     if (!want || (card_layer_ && card_lo_.target != lo_.target)) {
         if (card_layer_)
             client_.drop(card_layer_);
@@ -401,6 +412,77 @@ void MapFeed::sync_card()
     }
 }
 
+void MapFeed::sync_glass(bool live)
+{
+    const int h = host_.card_bottom - host_.card_top;
+    const bool want = live && !glass_refused_ && host_.card_w >= 64 && h >= 24 && h <= 200 && host_.shown;
+    cr::LayerOptions lo;
+    lo.target = lo_.target;
+    lo.klass = lo_.klass;
+    lo.z = lo_.z + 1;
+    lo.contend = false;
+    lo.guide_hold = true;
+    lo.yield = true;
+    lo.x = host_.card_x - (int)host_.card_w / 2;
+    lo.y = host_.card_top;
+    lo.w = host_.card_w;
+    lo.h = h > 0 ? h : 0;
+    lo.hosted = lo_.hosted;
+    const bool same = glass_layer_ && lo.target == glass_lo_.target && lo.w == glass_lo_.w && lo.h == glass_lo_.h;
+    if (glass_layer_ && (!want || !same)) {
+        client_.drop(glass_layer_);
+        client_.drop(glass_asset_);
+        glass_layer_ = glass_asset_ = 0;
+        glass_px_.clear();
+    }
+    if (!want)
+        return;
+    if (glass_layer_) {
+        if (lo.x != glass_lo_.x || lo.y != glass_lo_.y) {
+            glass_lo_ = lo;
+            client_.set(glass_layer_, lo);
+        }
+        return;
+    }
+    cr::AssetOptions ao;
+    ao.target = lo.target;
+    ao.w = kGlassW;
+    ao.h = kGlassH;
+    ao.bilinear = true;
+    cr::EffectOptions eo;
+    eo.fs = glass_shader(lo.w, lo.h);
+    glass_asset_ = client_.asset(ao);
+    glass_layer_ = glass_asset_ ? client_.effect(lo, eo) : 0;
+    if (!glass_layer_) {
+        if (glass_asset_)
+            client_.drop(glass_asset_);
+        glass_asset_ = 0;
+        glass_refused_ = true;
+        return;
+    }
+    client_.bind(glass_layer_, "u_map", glass_asset_);
+    glass_lo_ = lo;
+    log_info("render: glass plate on %s, %ux%u at %d,%d", lo.target.c_str(), lo.w, lo.h, lo.x, lo.y);
+    /* from the picture the map shows now; the next ones bring their own */
+    std::vector<uint8_t> now;
+    if (!held_.empty())
+        glass_frame(held_);
+    else if (client_.latest(layer_, &now))
+        glass_frame(now);
+}
+
+/* The picture on its way to the map's layer, under the plate. */
+void MapFeed::glass_frame(const std::vector<uint8_t> &atlas)
+{
+    if (!glass_layer_ || !host_.w || !host_.h || host_.w != cfg_.video.w || host_.h != cfg_.video.h)
+        return;
+    if (!glass_picture(atlas, cfg_.video.w, cfg_.video.h, glass_lo_.x - host_.x, glass_lo_.y - host_.y, glass_lo_.w,
+                       glass_lo_.h, &glass_new_) || glass_new_ == glass_px_)
+        return;
+    glass_px_ = glass_new_;
+    client_.pixels(glass_asset_, {}, glass_px_.data(), glass_px_.size());
+}
+
 void MapFeed::fall_back(const std::string &why)
 {
     log_warn("render: %s: the map on %s instead, until the host changes", why.c_str(), cfg_.target.c_str());
@@ -457,7 +539,7 @@ void MapFeed::set_host(const cr::Host &h)
         sync_card();   /* the map stays as it is */
         return;
     }
-    host_unusable_ = remake_ = retry_ = card_refused_ = false;
+    host_unusable_ = remake_ = retry_ = card_refused_ = glass_refused_ = false;
     waiting_ = false;
     if (!hosted())
         log_info("render: %s is not hosted any more: the map on its own target", cfg_.target.c_str());
@@ -776,6 +858,7 @@ void MapFeed::offer(std::vector<uint8_t> *atlas, uint64_t id, int64_t now_ms)
         frames_++;
         offered_++;
     }
+    glass_frame(*atlas);
     if (scaling_ || !sending() || unseen() || !client_.frame(layer_, atlas, id)) {
         hold(atlas, id);
     } else {
