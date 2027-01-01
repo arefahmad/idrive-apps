@@ -29,13 +29,13 @@ static void blur(std::vector<int> *v, bool across)
             }
 }
 
-bool glass_picture(const std::vector<uint8_t> &atlas, unsigned w, unsigned h, int px, int py, unsigned pw,
-                   unsigned ph, std::vector<uint8_t> *rgba)
+/* The rw x rh part at x0,y0 of a picture, averaged to kGlassW x kGlassH and blurred */
+static bool shrink(const std::vector<uint8_t> &atlas, unsigned w, unsigned h, int x0, int y0, int rw, int rh,
+                   std::vector<uint8_t> *rgba)
 {
-    if (!w || !h || w % 2 || h % 2 || !pw || !ph || atlas.size() != (size_t)w * (h + h / 2))
+    if (!w || !h || w % 2 || h % 2 || rw < 2 || rh < 2 || atlas.size() != (size_t)w * (h + h / 2))
         return false;
     const uint8_t *Y = atlas.data(), *U = Y + (size_t)w * h, *V = U + w / 2;
-    const int x0 = px - kGlassPad, y0 = py - kGlassPad, rw = (int)pw + 2 * kGlassPad, rh = (int)ph + 2 * kGlassPad;
     std::vector<int> v((size_t)kGlassW * kGlassH * 3);
     for (int gy = 0; gy < (int)kGlassH; gy++) {
         const int ya = y0 + gy * rh / (int)kGlassH, yb = std::max(ya + 1, y0 + (gy + 1) * rh / (int)kGlassH);
@@ -73,6 +73,19 @@ bool glass_picture(const std::vector<uint8_t> &atlas, unsigned w, unsigned h, in
         (*rgba)[i * 4 + 3] = 255;
     }
     return true;
+}
+
+bool glass_picture(const std::vector<uint8_t> &atlas, unsigned w, unsigned h, int px, int py, unsigned pw,
+                   unsigned ph, std::vector<uint8_t> *rgba)
+{
+    return pw && ph && shrink(atlas, w, h, px - kGlassPad, py - kGlassPad, (int)pw + 2 * kGlassPad,
+                              (int)ph + 2 * kGlassPad, rgba);
+}
+
+bool glass_strip(const std::vector<uint8_t> &atlas, unsigned w, unsigned h, std::vector<uint8_t> *rgba)
+{
+    const int x0 = (int)(w * kStripX0), y0 = (int)(h * kStripY0);
+    return shrink(atlas, w, h, x0, y0, (int)(w * kStripX1) - x0, (int)h - y0, rgba);
 }
 
 std::string glass_shader(unsigned pw, unsigned ph)

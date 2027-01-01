@@ -32,6 +32,11 @@ bool glass_layout(const std::string &layout);
  * edge goes on. False when the sizes do not fit. */
 bool glass_picture(const std::vector<uint8_t> &atlas, unsigned w, unsigned h, int px, int py, unsigned pw,
                    unsigned ph, std::vector<uint8_t> *rgba);
+/* The map's bottom edge under the gauges' gap, as kGlassW x kGlassH RGBA, for an app that draws a plate of its own
+ * below the unhosted map (main.cpp: /dev/shm/waze-map-glass.rgba): x from kStripX0 to kStripX1 of the picture's
+ * width, its last 1 - kStripY0 rows, blurred the same way. */
+const double kStripX0 = 0.30, kStripX1 = 0.70, kStripY0 = 0.94;
+bool glass_strip(const std::vector<uint8_t> &atlas, unsigned w, unsigned h, std::vector<uint8_t> *rgba);
 /* The plate's fragment shader for its size (GLSL ES 1.00; the sampler u_map). */
 std::string glass_shader(unsigned pw, unsigned ph);
 

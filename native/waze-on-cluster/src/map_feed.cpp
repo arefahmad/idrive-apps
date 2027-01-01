@@ -8,7 +8,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cerrno>
 #include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <sstream>
 
 #include "log.h"
@@ -472,6 +476,31 @@ void MapFeed::sync_glass(bool live)
 }
 
 /* The picture on its way to the map's layer, under the plate. */
+/* The map's bottom edge, blurred, for an app's own plate below the map: 72 x 16 RGBA in /dev/shm, renamed into place,
+ * at most 8 times a second and only when it changed. */
+void MapFeed::strip_file(const std::vector<uint8_t> &atlas, int64_t now_ms)
+{
+    if (strip_bad_ || cfg_.target == "hud" || placed() || layout() || now_ms - strip_ms_ < 125)
+        return;
+    strip_ms_ = now_ms;
+    if (!glass_strip(atlas, cfg_.video.w, cfg_.video.h, &strip_new_) || strip_new_ == strip_px_)
+        return;
+    static const char path[] = "/dev/shm/waze-map-glass.rgba", tmp[] = "/dev/shm/waze-map-glass.rgba.tmp";
+    unlink(tmp);
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    bool ok = fd >= 0 && write(fd, strip_new_.data(), strip_new_.size()) == (ssize_t)strip_new_.size();
+    if (fd >= 0) {
+        fchmod(fd, 0644);
+        ok = close(fd) == 0 && ok;
+    }
+    if (!ok || rename(tmp, path) != 0) {
+        strip_bad_ = true;
+        log_warn("glass strip: cannot write %s: %s", path, std::strerror(errno));
+        return;
+    }
+    strip_px_.swap(strip_new_);
+}
+
 void MapFeed::glass_frame(const std::vector<uint8_t> &atlas)
 {
     if (!glass_layer_ || !host_.w || !host_.h || host_.w != cfg_.video.w || host_.h != cfg_.video.h)
@@ -859,6 +888,7 @@ void MapFeed::offer(std::vector<uint8_t> *atlas, uint64_t id, int64_t now_ms)
         offered_++;
     }
     glass_frame(*atlas);
+    strip_file(*atlas, now_ms);
     if (scaling_ || !sending() || unseen() || !client_.frame(layer_, atlas, id)) {
         hold(atlas, id);
     } else {

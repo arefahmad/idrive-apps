@@ -393,6 +393,7 @@ private:
     /* The glass plate a host's layout asks for (glass_plate.h): its layer and
      * tiny picture made, moved or dropped as the card's are. */
     void sync_glass(bool live);
+    void strip_file(const std::vector<uint8_t> &atlas, int64_t now_ms);
     void glass_frame(const std::vector<uint8_t> &atlas);
 
     FeedConfig cfg_;
@@ -439,6 +440,9 @@ private:
     uint32_t glass_layer_ = 0, glass_asset_ = 0;
     cr::LayerOptions glass_lo_;
     std::vector<uint8_t> glass_px_, glass_new_;
+    std::vector<uint8_t> strip_px_, strip_new_;   /* the last strip written (glass_plate.h glass_strip) */
+    int64_t strip_ms_ = 0;
+    bool strip_bad_ = false;
     bool glass_refused_ = false;   /* until the host changes */
     bool show_due_ = false;   /* visible once the frame waiting has gone */
     /* The newest frame, while held_new_; on a layer that scales, once there

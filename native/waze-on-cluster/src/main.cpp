@@ -115,6 +115,24 @@ std::string status_line(const FeedStatus &s, const TurnCardSetting &card, const 
            (s.hosted ? ",\"hosted\":1" : "") + "}";
 }
 
+/* An app that draws the directions itself touches /dev/shm/waze-own-turn every few seconds: while it is fresher than
+ * 15 s neither our turn card nor the phone's own card page is asked for; the app gone, they are back. Looked at once a
+ * second. */
+bool own_turn(int64_t now)
+{
+    static int64_t at = -1000;
+    static bool on = false;
+    if (now - at < 1000)
+        return on;
+    at = now;
+    struct stat st;
+    struct timespec rt;
+    clock_gettime(CLOCK_REALTIME, &rt);
+    on = lstat("/dev/shm/waze-own-turn", &st) == 0 && S_ISREG(st.st_mode) && rt.tv_sec - st.st_mtime < 15 &&
+         rt.tv_sec - st.st_mtime > -60;
+    return on;
+}
+
 class Server : public Control::Handler {
 public:
     Server(MapFeeds *feeds, GuideSetting *guide, TurnCardSetting *card, PhoneCardSetting *phone, bool id8)
@@ -139,7 +157,7 @@ public:
             feeds_->set_guide_hold(guide_->hide());
         } else if (cmd == "turn_card" && msg.count("mode") && card_->set(msg.at("mode"))) {
             log_info("turn card: %s", msg.at("mode").c_str());
-            feeds_->set_turn_card(card_->mode() != TurnCardSetting::Off, card_->mode() == TurnCardSetting::Top);
+            feeds_->set_turn_card(!own_turn(now_ms()) && card_->mode() != TurnCardSetting::Off, card_->mode() == TurnCardSetting::Top);
         } else if (cmd == "phone_card" && msg.count("place") && phone_->set(msg.at("place"))) {
             log_info("phone card: %s", msg.at("place").c_str());
         } else if (cmd == "turn_card_size" && msg.count("pct") && card_->set_size(msg.at("pct"), now_ms())) {
@@ -697,6 +715,7 @@ int serve(Config cfg)
     Picture last_picture = Picture::None;
     AltScreen::State alt_state = AltScreen::Unknown;
     int64_t alt_read_ms = 0;
+    bool app_turn = false;   /* an app shows the directions (own_turn) */
     bool map_aa = false;   /* the map is Android Auto's, as far as can be told */
     std::vector<pollfd> p;
     p.reserve(8);
@@ -752,7 +771,13 @@ int serve(Config cfg)
         server.tick(now, guided && guidance.guiding() == 1);
         feed.set_bmw_route(guided && guidance.bmw_route());
         /* Hosts choose their own layout. A HUD on its own keeps the map alone. */
-        const bool phone = card.phone() && feed.cluster() && !feed.cluster()->hosted();
+        const bool own = !id8 && own_turn(now);
+        if (own != app_turn) {
+            app_turn = own;
+            log_info("turn card: %s", own ? "an app shows the directions itself" : "ours again");
+            feed.set_turn_card(!own && card.mode() != TurnCardSetting::Off, card.mode() == TurnCardSetting::Top);
+        }
+        const bool phone = !own && card.phone() && feed.cluster() && !feed.cluster()->hosted();
         feed.set_layouts(!id8 && layouts.served());
         if (!id8) phone_card.publish(kLayoutDir, now);
         if (!id8) layouts.tick(now, server.test_layout().empty() ? feed.host_layout() : server.test_layout(), phone, &producer);
@@ -803,7 +828,7 @@ int serve(Config cfg)
             map_aa = alt_state != AltScreen::Connected && ((seq_w == 1280 && seq_h == 720) || (seq_w == 1920 && seq_h == 1080));
         if (!id8 && card.set_projection(map_aa, layouts.has_phone_layout())) {
             log_info("turn card: %s on %s", card.phone() ? "phone" : card.name(), map_aa ? "Android Auto" : "CarPlay");
-            feed.set_turn_card(card.mode() != TurnCardSetting::Off, card.mode() == TurnCardSetting::Top);
+            feed.set_turn_card(!app_turn && card.mode() != TurnCardSetting::Off, card.mode() == TurnCardSetting::Top);
         }
         /* Stream 15 is shared. Only mirror known CarPlay cluster pictures. */
         const bool live = id8 ? native.live(alt_state, producer.last_frame_ms(), now, vc.stall_ms) &&

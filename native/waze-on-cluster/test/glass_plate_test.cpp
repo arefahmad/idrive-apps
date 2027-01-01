@@ -41,6 +41,19 @@ int main()
     const double step = (506 + 2 * kGlassPad) / (double)kGlassW;
     ok("a 14 px line: where it is, spread over 30-60 px", std::fabs((at + .5) * step + 242 - kGlassPad - 500) < step && wide * step >= 30 && wide * step <= 60);
     ok("past the picture's bottom its edge goes on", glass_picture(a, W, H, 242, 560, 506, 72, &px) && px[(kGlassH - 1) * kGlassW * 4] == 90);
+    {   /* the strip for a plate below the map: the picture's last rows, x 30-70 % */
+        const unsigned w = 1088, h = 480;
+        std::vector<uint8_t> m((size_t)w * (h + h / 2), 128), s;
+        for (size_t i = 0; i < (size_t)w * h; i++)
+            m[i] = i / w >= 452 ? 90 : 10;                  /* only the last 28 rows are light */
+        for (unsigned y = 452; y < h; y++)
+            for (unsigned x = 537; x < 551; x++)
+                m[(size_t)y * w + x] = 250;                 /* the route, in the middle */
+        const bool fits = glass_strip(m, w, h, &s);
+        const int mid = s[(8 * kGlassW + kGlassW / 2) * 4], left = s[(8 * kGlassW + 2) * 4];
+        ok("the map's bottom edge: its own rows alone, the route in the middle", fits && s.size() == kGlassW * kGlassH * 4 && left >= 84 && left <= 91 && mid > left + 20);
+        ok("no strip of a picture that is none", !glass_strip(m, w, h + 2, &s));
+    }
     ok("sizes that do not fit: nothing", !glass_picture(a, W, H + 2, 0, 0, 506, 72, &px) && !glass_picture(a, W, H, 0, 0, 0, 72, &px));
     /* blue: U up */
     for (size_t i = (size_t)W * H; i < a.size(); i++)
