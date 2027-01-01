@@ -345,36 +345,45 @@ void draw_line(Canvas *c, const std::vector<CardRun> &runs, int x, int y, uint8_
 
 }  // namespace
 
+static const struct {
+    const char *name;
+    Maneuver::Kind kind;
+} kinds[] = {{"none", Maneuver::None},
+             {"straight", Maneuver::Straight},
+             {"slight_left", Maneuver::SlightLeft},
+             {"left", Maneuver::Left},
+             {"sharp_left", Maneuver::SharpLeft},
+             {"slight_right", Maneuver::SlightRight},
+             {"right", Maneuver::Right},
+             {"sharp_right", Maneuver::SharpRight},
+             {"uturn", Maneuver::UTurn},
+             {"uturn_right", Maneuver::UTurnRight},
+             {"keep_left", Maneuver::KeepLeft},
+             {"keep_right", Maneuver::KeepRight},
+             {"exit_left", Maneuver::ExitLeft},
+             {"exit_right", Maneuver::ExitRight},
+             {"roundabout", Maneuver::Roundabout},
+             {"arrive", Maneuver::Arrive},
+             {"arrive_left", Maneuver::ArriveLeft},
+             {"arrive_right", Maneuver::ArriveRight},
+             {"other", Maneuver::Other}};
+
 bool maneuver_kind(const std::string &name, Maneuver::Kind *out)
 {
-    static const struct {
-        const char *name;
-        Maneuver::Kind kind;
-    } kinds[] = {{"none", Maneuver::None},
-                 {"straight", Maneuver::Straight},
-                 {"slight_left", Maneuver::SlightLeft},
-                 {"left", Maneuver::Left},
-                 {"sharp_left", Maneuver::SharpLeft},
-                 {"slight_right", Maneuver::SlightRight},
-                 {"right", Maneuver::Right},
-                 {"sharp_right", Maneuver::SharpRight},
-                 {"uturn", Maneuver::UTurn},
-                 {"uturn_right", Maneuver::UTurnRight},
-                 {"keep_left", Maneuver::KeepLeft},
-                 {"keep_right", Maneuver::KeepRight},
-                 {"exit_left", Maneuver::ExitLeft},
-                 {"exit_right", Maneuver::ExitRight},
-                 {"roundabout", Maneuver::Roundabout},
-                 {"arrive", Maneuver::Arrive},
-                 {"arrive_left", Maneuver::ArriveLeft},
-                 {"arrive_right", Maneuver::ArriveRight},
-                 {"other", Maneuver::Other}};
     for (const auto &k : kinds)
         if (name == k.name) {
             *out = k.kind;
             return true;
         }
     return false;
+}
+
+const char *maneuver_name(Maneuver::Kind kind)
+{
+    for (const auto &k : kinds)
+        if (k.kind == kind)
+            return k.name;
+    return "none";
 }
 
 unsigned render_turn_card(const Maneuver &m, std::vector<uint8_t> *rgba, bool compact, unsigned size_pct)

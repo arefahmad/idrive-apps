@@ -232,6 +232,8 @@ public:
     void tick(int64_t now, bool guiding)
     {
         card_->tick(now);
+        if (next_turn_.empty())
+            write_next_turn();   /* none yet: what an earlier run left is not ours */
         const bool yielded = choice_.set_guiding(guiding);
         if (choice_.expire(now) || yielded) {
             log_info("turn card: the app's example ends");
@@ -263,7 +265,33 @@ public:
 private:
     /* The card shows the app's example while it lasts, the navigation's
      * manoeuvre otherwise (card_choice.h). */
-    void show_maneuver() { feeds_->set_maneuver(choice_.shown()); }
+    void show_maneuver()
+    {
+        feeds_->set_maneuver(choice_.shown());
+        write_next_turn();
+    }
+    /* The manoeuvre for an app that draws it itself over the map (a host with
+     * a glass plate, glass_plate.h): one JSON line, renamed into place, each
+     * time it changes. */
+    void write_next_turn()
+    {
+        const Maneuver m = choice_.shown();
+        const std::string line = std::string("{\"kind\":\"") + maneuver_name(m.kind) + "\",\"exit_deg\":" + std::to_string(m.exit_deg) +
+                                 ",\"distance\":" + json_escape(m.distance) + ",\"road\":" + json_escape(m.road) + "}\n";
+        if (line == next_turn_)
+            return;
+        next_turn_ = line;
+        static const std::string path = "/dev/shm/waze-on-cluster/next_turn.json", tmp = path + ".tmp";
+        FILE *f = std::fopen(tmp.c_str(), "w");
+        if (!f)
+            return;
+        const bool ok = std::fputs(line.c_str(), f) >= 0;
+        if (std::fclose(f) == 0 && ok) {
+            chmod(tmp.c_str(), 0644);
+            rename(tmp.c_str(), path.c_str());
+        }
+    }
+    std::string next_turn_;
 
     MapFeeds *feeds_;
     GuideSetting *guide_;

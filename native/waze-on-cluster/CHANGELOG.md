@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A glass plate over a hosted map: a host whose layout is named `<owner>/glass` gives its place for the turn card (`card_top` and `card_bottom` both set) to a plate the map shows through blurred, as on Apple Maps' own card (`src/glass_plate.h`). The blur is a 72x16 picture a map frame, made here, so the cluster blurs nothing. The next manoeuvre is in `/dev/shm/waze-on-cluster/next_turn.json` for the app that draws on the plate.
 ## 0.21.10
 
 - A host that asks for a map layout (a wide map in its own scene) no longer shows a stretched map while the phone switches: the map stays where it is, as it is, until the first frame of the layout's size arrives, then moves there, the picture it leaves staying up until the new one is shown. The same going back when the host goes or drops its layout, and for any change of a layout's size. If the layout does not come within 2.5 s the map stays on its own target, with a line in the log, until the host changes.

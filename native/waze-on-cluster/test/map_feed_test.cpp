@@ -2486,6 +2486,62 @@ static void hosted_card()
 /* MapFeeds' card on a hosted map: the driver's setting decides; one for the
  * bottom is the two-line one at the top while the host has no place at the
  * bottom, and the compact one below the arrow once the host is gone. */
+/* A host whose layout is named <owner>/glass: a plate at the card's place,
+ * the map under it blurred, and no turn card (glass_plate.h). */
+static void glass_plate()
+{
+    std::vector<uint8_t> f = atlas(5);
+    Rig r;
+    r.pump(2000, &f);
+    std::unique_ptr<cr::Client> app(new cr::Client("app", r.path));
+    r.other = app.get();
+    r.pump(100, &f);
+    cr::LayerOptions bg;
+    bg.target = "panel";
+    app->effect(bg, cr::EffectOptions{"#version 100\nvoid main(){gl_FragColor=vec4(0.0);}", "", 0});
+    Maneuver m;
+    m.kind = Maneuver::Left;
+    std::vector<uint8_t> top;
+    render_turn_card(m, &top);
+    r.feed->set_card(&top, kTurnCardW, kTurnCardH, kTurnCardX, kTurnCardTopY);
+    const auto plate = [&r]() {
+        const crs::Layer *out = nullptr;
+        for (const crs::Layer *l : r.svc->compositor().layers())
+            if (std::string(l->kind()) == "effect" && l->params.rect.w == 506)
+                out = l;
+        return out;
+    };
+    cr::Host h;
+    h.target = "map";
+    h.into = "panel";
+    h.x = 416; h.y = 120; h.w = 1088; h.h = 480;
+    h.card_x = 957; h.card_top = 500; h.card_bottom = 572; h.card_w = 506;
+    app->host(h);
+    r.pump(2500, &f);
+    ok("glass: another layout: the turn card, no plate", !plate() && card_layer(&r));
+    h.layout = "app/glass";
+    app->host(h);
+    r.pump(3500, &f);
+    const crs::Layer *p = plate();
+    ok("glass: a plate at the place, and no turn card", p && p->params.rect.x == 704 && p->params.rect.y == 500 && p->params.rect.h == 72 && !card_layer(&r) &&
+                                                            !p->params.contend);
+    h.card_x = 967;
+    app->host(h);
+    r.pump(300, &f);
+    ok("glass: the place moved: the plate too", plate() && plate()->params.rect.x == 714);
+    h.card_w = 0;
+    app->host(h);
+    r.pump(300, &f);
+    ok("glass: no place: no plate, the map stays", !plate() && r.st().state == "showing");
+    h.card_w = 506;
+    app->host(h);
+    r.pump(300, &f);
+    ok("glass: the place back: the plate back", plate() != nullptr);
+    app->unhost("map");
+    r.pump(5000, &f);
+    ok("glass: not hosted any more: no plate, the turn card on the map's own target again", !plate() && card_layer(&r) && r.st().state == "showing");
+}
+
 static void hosted_card_setting()
 {
     const std::vector<uint8_t> f = atlas(5);
@@ -2587,6 +2643,7 @@ int main()
     unseen_map();
     turn_card();
     hosted_card();
+    glass_plate();
     hosted_card_setting();
     Rig r;
     r.pump(100);
