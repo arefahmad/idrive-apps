@@ -206,10 +206,15 @@ bool PhoneGuidance::on_datagram(const uint8_t *p, size_t n, int pid)
         State &s = src_[CarPlay];
         if (s.pid != pid) {   /* another carplay: nothing of the last one's */
             maneuvers_.clear();
+            raw_.clear();
             update_ = CarPlayUpdate();
+            revision_++;
         }
         s.pid = pid;
         if (kind == kHookCarPlayUpdate) {
+            if (((u.fields & kUpdateState) && u.state != update_.state) || ((u.fields & kUpdateList) && u.list != update_.list) ||
+                ((u.fields & kUpdateUnits) && u.units != update_.units))
+                revision_++;
             /* fields an update leaves out keep their last value */
             if (u.fields & kUpdateState)
                 update_.state = u.state;
@@ -220,10 +225,14 @@ bool PhoneGuidance::on_datagram(const uint8_t *p, size_t n, int pid)
             if (u.fields & kUpdateList)
                 update_.list = u.list;
             update_.fields |= u.fields;
-            if (update_.state == 0 || update_.state == 2)   /* no route, or arrived */
+            if (update_.state == 0 || update_.state == 2) {   /* no route, or arrived */
                 maneuvers_.clear();
+                raw_.clear();
+            }
         } else if (maneuvers_.size() < kMaxManeuvers || maneuvers_.count(m.index)) {
             maneuvers_[m.index] = m;
+            raw_[m.index].assign(p, p + n);
+            revision_++;
         }
         s.guiding = (update_.fields & kUpdateState) && update_.state != 0 && update_.state != 2;
         rebuild_carplay();
@@ -249,6 +258,52 @@ bool PhoneGuidance::on_datagram(const uint8_t *p, size_t n, int pid)
             }
             s.guiding = true;
         }
+    }
+    return true;
+}
+
+std::vector<uint8_t> PhoneGuidance::keep() const
+{
+    std::vector<uint8_t> out;
+    if (!active(CarPlay))
+        return out;
+    const auto u16 = [](std::vector<uint8_t> *b, unsigned v) {
+        b->push_back((uint8_t)v);
+        b->push_back((uint8_t)(v >> 8));
+    };
+    for (const auto &r : raw_) {
+        u16(&out, (unsigned)r.second.size());
+        out.insert(out.end(), r.second.begin(), r.second.end());
+    }
+    std::vector<uint8_t> d = {'W', 'O', 'C', 'G', 1, (uint8_t)kHookCarPlayUpdate, 0, 0};
+    u16(&d, update_.fields & (kUpdateState | kUpdateUnits | kUpdateList));
+    d.push_back(update_.state);
+    d.push_back(0);
+    d.insert(d.end(), 4, 0);   /* the distance */
+    d.push_back(update_.units);
+    u16(&d, (unsigned)update_.list.size());
+    u16(&d, 0);                /* its text, and the road */
+    u16(&d, 0);
+    u16(&d, (unsigned)update_.list.size());
+    for (const uint16_t i : update_.list)
+        u16(&d, i);
+    u16(&out, (unsigned)d.size());
+    out.insert(out.end(), d.begin(), d.end());
+    return out;
+}
+
+bool PhoneGuidance::restore(const uint8_t *p, size_t n, int pid)
+{
+    size_t at = 0;
+    bool good = p && n > 0 && pid > 0;
+    while (good && at < n) {
+        const size_t len = n - at >= 2 ? (size_t)(p[at] | p[at + 1] << 8) : 0;
+        good = len > 0 && len <= n - at - 2 && p[at + 2 + (len > 5 ? 5 : 0)] != kHookSomeip && on_datagram(p + at + 2, len, pid);
+        at += 2 + len;
+    }
+    if (!good || !active(CarPlay)) {
+        gone(CarPlay);
+        return false;
     }
     return true;
 }

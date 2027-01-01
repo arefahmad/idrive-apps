@@ -264,6 +264,34 @@ int main()
         ok("another method: nothing changes", feed(&g, someip(12, {0, 0, 0, 1}), 200) && !g.active(PhoneGuidance::AndroidAuto));
     }
 
+    {
+        /* this tool restarted in the middle of a route */
+        PhoneGuidance a, b, c2;
+        const auto say = [](PhoneGuidance *g, const Dgram &d) { return g->on_datagram(d.b.data(), d.b.size(), 70); };
+        ok("no route: nothing kept", a.keep().empty());
+        say(&a, maneuver(4, 1, "Rua A", "300"));
+        say(&a, maneuver(5, 2, "Rua B", "500"));
+        const unsigned r0 = a.revision();
+        say(&a, update(1, "250", 2, {4, 5}));
+        const unsigned r1 = a.revision();
+        say(&a, update(1, "240", 2, {4, 5}));
+        ok("the revision moves with the route, not with each distance", r1 != r0 && a.revision() == r1);
+        const std::vector<uint8_t> k = a.keep();
+        ok("kept and read back: the same manoeuvres, the first without its old distance",
+           b.restore(k.data(), k.size(), 70) && b.pick(1) == PhoneGuidance::CarPlay && b.pid(PhoneGuidance::CarPlay) == 70 &&
+               b.list(PhoneGuidance::CarPlay).size() == 2 && b.list(PhoneGuidance::CarPlay)[0].kind == Maneuver::Left &&
+               b.list(PhoneGuidance::CarPlay)[0].road == "Rua A" && b.list(PhoneGuidance::CarPlay)[0].distance.empty());
+        say(&b, update(1, "200", 2, {}, 8));
+        ok("the next update has the distance", b.list(PhoneGuidance::CarPlay)[0].distance == "200 m");
+        say(&b, update(1, "90", 2, {5}));
+        ok("and the route goes on", b.list(PhoneGuidance::CarPlay).size() == 1 && b.list(PhoneGuidance::CarPlay)[0].road == "Rua B");
+        bool none = true;
+        for (size_t n = 0; n < k.size(); n++)
+            none = !c2.restore(k.data(), n, 70) && c2.pick(1) == -1 && none;
+        ok("cut anywhere: refused, and no fault", none);
+        say(&a, update(0, "", 2, {}));
+        ok("the route over: nothing kept", a.keep().empty() && a.revision() != r1);
+    }
     std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);
     return failures ? 1 : 0;
 }

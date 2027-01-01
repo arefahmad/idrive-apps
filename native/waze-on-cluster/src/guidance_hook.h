@@ -96,6 +96,17 @@ public:
 
     /* A datagram from the process pid; false if it was not one. */
     bool on_datagram(const uint8_t *p, size_t n, int pid);
+    /* CarPlay's route as it was last told, for this tool's next run: the
+     * phone describes a route's manoeuvres once, as it starts, and the hook
+     * keeps none, so a restart of this tool in the middle of a route had no
+     * directions until the next one. keep(): datagrams, each after its
+     * length (u16), without the distance (old by then; the next update has
+     * it); empty while CarPlay guides nowhere. restore(): read back as if
+     * the process pid had sent them; false (and nothing kept) for anything
+     * else. revision(): changes whenever keep() would. */
+    std::vector<uint8_t> keep() const;
+    bool restore(const uint8_t *p, size_t n, int pid);
+    unsigned revision() const { return revision_; }
     /* The process that sent a source's last datagram is gone: it says
      * nothing from now on. */
     void gone(Source s)
@@ -104,6 +115,8 @@ public:
         if (s == CarPlay) {
             update_ = CarPlayUpdate();
             maneuvers_.clear();
+            raw_.clear();
+            revision_++;
         }
     }
 
@@ -132,6 +145,8 @@ private:
     State src_[2];
     CarPlayUpdate update_;
     std::map<uint16_t, CarPlayManeuver> maneuvers_;
+    std::map<uint16_t, std::vector<uint8_t>> raw_;   /* their datagrams */
+    unsigned revision_ = 0;
 };
 
 }  // namespace woc

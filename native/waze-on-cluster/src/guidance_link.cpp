@@ -11,6 +11,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include <vector>
@@ -315,7 +317,78 @@ bool GuidanceLink::open_hook(std::string *err)
             hook_uids_.insert((uint32_t)pw->pw_uid);
     hook_buf_.resize(kHookDatagram);
     log_info("guidance: listening for the phone's own guidance on %s", hook_path_.c_str());
+    restore_route();
     return true;
+}
+
+/* When the process pid started (field 22 of its stat, in clock ticks since
+ * the boot): another process with the same number has another. 0: gone, or
+ * not readable. */
+static unsigned long long started_at(int pid)
+{
+    char buf[1024];
+    const int fd = open(("/proc/" + std::to_string(pid) + "/stat").c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    const ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0)
+        return 0;
+    buf[n] = 0;
+    const char *p = std::strrchr(buf, ')');   /* its name may hold spaces */
+    for (int field = 2; p && field < 22; field++)
+        p = std::strchr(p + 1, ' ');
+    return p ? std::strtoull(p + 1, nullptr, 10) : 0;
+}
+
+/* The file: "WOCR1 <pid> <started>\n", then PhoneGuidance::keep(). */
+void GuidanceLink::keep_route()
+{
+    if (phone_.revision() == kept_revision_)
+        return;
+    kept_revision_ = phone_.revision();
+    const std::vector<uint8_t> d = phone_.keep();
+    const int pid = phone_.pid(PhoneGuidance::CarPlay);
+    const unsigned long long since = d.empty() ? 0 : started_at(pid);
+    const std::string path = kept_path(), tmp = path + ".tmp";
+    if (!since) {
+        unlink(path.c_str());
+        return;
+    }
+    std::string b = "WOCR1 " + std::to_string(pid) + " " + std::to_string(since) + "\n";
+    b.append(d.begin(), d.end());
+    unlink(tmp.c_str());
+    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    const bool ok = fd >= 0 && write(fd, b.data(), b.size()) == (ssize_t)b.size();
+    if (fd >= 0)
+        close(fd);
+    if (!ok || rename(tmp.c_str(), path.c_str()) != 0) {
+        unlink(tmp.c_str());
+        unlink(path.c_str());   /* an older one would be another route's */
+    }
+}
+
+void GuidanceLink::restore_route()
+{
+    std::vector<char> b(512 * 1024);
+    const int fd = open(kept_path().c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return;
+    struct stat st;
+    const bool ours = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (st.st_uid == getuid() || st.st_uid == 0);
+    const ssize_t n = ours ? read(fd, b.data(), b.size()) : -1;
+    close(fd);
+    const char *nl = n > 0 ? static_cast<const char *>(std::memchr(b.data(), '\n', (size_t)(n < 64 ? n : 64))) : nullptr;
+    int pid = 0;
+    unsigned long long since = 0;
+    if (nl && std::sscanf(std::string(b.data(), (size_t)(nl - b.data())).c_str(), "WOCR1 %d %llu", &pid, &since) == 2 && pid > 0 && since &&
+        started_at(pid) == since &&
+        phone_.restore(reinterpret_cast<const uint8_t *>(nl + 1), (size_t)(b.data() + n - nl - 1), pid))
+        log_info("guidance: CarPlay's route taken up again from before this start (%zu manoeuvres)",
+                 phone_.list(PhoneGuidance::CarPlay).size());
+    else
+        unlink(kept_path().c_str());
+    kept_revision_ = phone_.revision();
 }
 
 void GuidanceLink::read_hook(int64_t now)
@@ -356,6 +429,7 @@ void GuidanceLink::read_hook(int64_t now)
             }
         }
     }
+    keep_route();
 }
 
 void GuidanceLink::on_availability(bool up)

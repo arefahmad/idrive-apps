@@ -189,6 +189,11 @@ private:
     std::string hook_path_;
     int hook_fd_ = -1;
     std::set<uint32_t> hook_uids_;   /* the senders taken */
+    /* CarPlay's route kept for the next run of this tool, beside the socket (PhoneGuidance::keep) */
+    void keep_route();
+    void restore_route();
+    std::string kept_path() const { return hook_path_ + ".route"; }
+    unsigned kept_revision_ = 0;
     PhoneGuidance phone_;
     std::vector<uint8_t> hook_buf_;
     int64_t alive_checked_ = 0;

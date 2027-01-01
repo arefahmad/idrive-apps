@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The directions survive a restart of this tool in the middle of a route (an update from the store): the phone describes the turns once, as the route starts, so there were none until the next route. The route is kept beside the guidance socket while that CarPlay process lives.
+
 ## 0.21.13
 
 - For an app that shows the directions in a plate of its own below the map: the map's bottom edge, blurred, in `/dev/shm/waze-map-glass.rgba` (72x16 RGBA), and, while the app keeps `/dev/shm/waze-own-turn` fresh (15 s), no turn card of ours and none of the phone's over the map.
