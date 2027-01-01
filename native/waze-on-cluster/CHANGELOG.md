@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.21.13
+
 - For an app that shows the directions in a plate of its own below the map: the map's bottom edge, blurred, in `/dev/shm/waze-map-glass.rgba` (72x16 RGBA), and, while the app keeps `/dev/shm/waze-own-turn` fresh (15 s), no turn card of ours and none of the phone's over the map.
 
 ## 0.21.12
