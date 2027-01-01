@@ -90,11 +90,11 @@ int main()
     mkdir(dir.c_str(), 0755);
     const std::string state = dir + "/state.conf";
 
-    ok("default (the configuration's left_small): left_small", PhoneCardSetting("left_small", state).place() == PhoneCardSetting::LeftSmall);
+    ok("the configuration's left_small", PhoneCardSetting("left_small", state).place() == PhoneCardSetting::LeftSmall);
     ok("the configuration's middle and left", PhoneCardSetting("middle", state).place() == PhoneCardSetting::Middle &&
                                                   PhoneCardSetting("left", state).place() == PhoneCardSetting::Left);
-    ok("another value in the configuration: left_small", PhoneCardSetting("centre", state).place() == PhoneCardSetting::LeftSmall &&
-                                                             PhoneCardSetting("", state).place() == PhoneCardSetting::LeftSmall);
+    ok("another value in the configuration: top_half", PhoneCardSetting("centre", state).place() == PhoneCardSetting::TopHalf &&
+                                                             PhoneCardSetting("", state).place() == PhoneCardSetting::TopHalf);
     {
         PhoneCardSetting s("left_small", state);
         ok("the control command's place: taken", s.set("middle") && s.place() == PhoneCardSetting::Middle && std::string(s.name()) == "middle");
@@ -122,6 +122,10 @@ int main()
        same(PhoneCardSetting::safe_of(PhoneCardSetting::Middle), 504, 368, 286, 72) &&
            same(PhoneCardSetting::safe_of(PhoneCardSetting::Left), 504, 368, 168, 72) &&
            same(PhoneCardSetting::safe_of(PhoneCardSetting::LeftSmall), 360, 368, 168, 72));
+    ok("at the top: half as wide and as wide as ever, the bottom edge where it was",
+       same(PhoneCardSetting::safe_of(PhoneCardSetting::TopHalf), 252, 433, 418, 7) && same(PhoneCardSetting::safe_of(PhoneCardSetting::Top), 504, 433, 286, 7) &&
+           PhoneCardSetting("top_half", state).set("top") && PhoneCardSetting("middle", state).place() == PhoneCardSetting::Top);
+    std::ofstream(state) << "garbage\n";
     ok("the file's text", PhoneCardSetting::file_text(PhoneCardSetting::LeftSmall) ==
                               "wocphonecard 1\nplace left_small\nsafe 360 368 168 72\nend\n" &&
                               PhoneCardSetting::file_text(PhoneCardSetting::Middle) ==
@@ -156,8 +160,8 @@ int main()
         if (line.compare(0, 24, "phone_card_state_file = ") == 0)
             state_key = line.substr(24);
     }
-    ok("shipped: phone_card = left_small, its state file beside the turn card's",
-       shipped == "left_small" && state_key == "/var/opt/waze-on-cluster/state/phone-card.state.conf");
+    ok("shipped: phone_card = top_half, its state file beside the turn card's",
+       shipped == "top_half" && state_key == "/var/opt/waze-on-cluster/state/phone-card.state.conf");
 
     /* the geometry against the outline */
     const Outline o;
@@ -169,7 +173,7 @@ int main()
     ok("the card on its way left: at 146 the room is 16 px, the least the places keep", std::fabs(card_room(o, 146, 360) - 16) < 1 &&
                                                                                           PhoneCardSetting::safe_of(PhoneCardSetting::Left).x >= 146);
     bool arrow = true, inside_slot = true;
-    for (PhoneCardSetting::Place p : {PhoneCardSetting::Middle, PhoneCardSetting::Left, PhoneCardSetting::LeftSmall}) {
+    for (PhoneCardSetting::Place p : {PhoneCardSetting::Middle, PhoneCardSetting::Left, PhoneCardSetting::LeftSmall, PhoneCardSetting::TopHalf, PhoneCardSetting::Top}) {
         const PhoneCardSetting::Safe a = PhoneCardSetting::safe_of(p);
         /* the arrow, 34 px right of the safe area's middle, at its bottom edge */
         arrow = arrow && o.inside(416 + a.x + a.w / 2.0 + 34, 120 + a.y + a.h) >= 30 && o.inside(416 + a.x + a.w / 2.0, 120 + a.y + a.h) >= 30;

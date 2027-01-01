@@ -191,8 +191,9 @@ Off and either overlay position on CarPlay restore the map alone. The HUD
 shares the cluster's picture when both are on. A HUD on its own keeps
 the map alone.
 
-**Where Apple's card sits** (`phone_card`: `middle`, `left` or `left_small`,
-`left_small` by default). The phone draws the card and places and sizes it
+**Where Apple's card sits** (`phone_card`: `top_half`, `top`, `middle`, `left` or
+`left_small`, `top_half` by default: half as wide, 252 px, at the map's top
+edge; `top` is as wide as it was, up there). The phone draws the card and places and sizes it
 by the page's safe area (`src/phone_card_setting.h`): at its left edge, as
 wide as it, 30 px below its top; the phone's position arrow is at its bottom
 edge. `middle` is 504x368 at 286,72, the part the gauges leave (what it was
@@ -200,7 +201,7 @@ before); `left` the same at 168,72, the card at the left corner; `left_small`
 360x368 at 168,72, a narrower card there. From 146 px on, the card's left end
 is inside the outline of the map between BMW's gauges; 168 keeps 22 px (as
 `middle` does) and the arrow 38 px (the same in each). The control command
-`{"cmd":"phone_card","place":"middle"|"left"|"left_small"}` sets it and keeps
+`{"cmd":"phone_card","place":"top_half"|"top"|"middle"|"left"|"left_small"}` sets it and keeps
 it across restarts in `phone_card_state_file`, which wins over the key; the
 status line has `"phone_card"`. This version does not read a local conf (the
 key is the shipped one, replaced by an update), so the command is the lasting

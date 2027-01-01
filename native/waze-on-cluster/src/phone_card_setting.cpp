@@ -36,12 +36,12 @@ bool write_whole(const std::string &path, const std::string &text)
 
 const char *PhoneCardSetting::name_of(Place p)
 {
-    return p == Middle ? "middle" : p == Left ? "left" : "left_small";
+    return p == Middle ? "middle" : p == Left ? "left" : p == LeftSmall ? "left_small" : p == TopHalf ? "top_half" : "top";
 }
 
 bool PhoneCardSetting::known(const std::string &value, Place *out)
 {
-    for (Place p : {Middle, Left, LeftSmall})
+    for (Place p : {Middle, Left, LeftSmall, TopHalf, Top})
         if (value == name_of(p)) {
             *out = p;
             return true;
@@ -51,6 +51,9 @@ bool PhoneCardSetting::known(const std::string &value, Place *out)
 
 PhoneCardSetting::Safe PhoneCardSetting::safe_of(Place p)
 {
+    /* at the top: 65 px further up, the bottom edge (the arrow's) where it was */
+    if (p == TopHalf || p == Top)
+        return p == TopHalf ? Safe{252, 433, 418, 7} : Safe{504, 433, 286, 7};
     /* y 72 and the height 368 as ever: the card 30 px below the top, the
      * position arrow at the bottom, 38 px inside the visible outline */
     return p == Middle ? Safe{504, 368, 286, 72} : p == Left ? Safe{504, 368, 168, 72} : Safe{360, 368, 168, 72};
@@ -66,8 +69,8 @@ std::string PhoneCardSetting::file_text(Place p)
 PhoneCardSetting::PhoneCardSetting(const std::string &conf, const std::string &state_path) : path_(state_path)
 {
     if (!known(conf, &place_)) {
-        log_warn("settings: %s must be middle, left or left_small, not \"%s\": left_small", kKey, conf.c_str());
-        place_ = LeftSmall;
+        log_warn("settings: %s must be top_half, top, middle, left or left_small, not \"%s\": top_half", kKey, conf.c_str());
+        place_ = TopHalf;
     }
     if (access(path_.c_str(), F_OK) != 0)
         return;
@@ -78,7 +81,7 @@ PhoneCardSetting::PhoneCardSetting(const std::string &conf, const std::string &s
         if (line.compare(0, prefix.size(), prefix) == 0) {
             const std::string value = line.substr(prefix.size());
             if (!known(value, &place_))
-                log_warn("%s: %s must be middle, left or left_small, not \"%s\": the configuration's", path_.c_str(), kKey,
+                log_warn("%s: %s must be top_half, top, middle, left or left_small, not \"%s\": the configuration's", path_.c_str(), kKey,
                          value.c_str());
         }
 }

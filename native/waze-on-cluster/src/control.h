@@ -11,7 +11,7 @@
  *                  {"cmd":"guide","hide":0|1}  BMW's turn box hidden or not (guide_setting.h)
  *                  {"cmd":"turn_card_size","pct":75..150}  steps of 5; status turn_card_size_pct
  *                  {"cmd":"turn_card","mode":"off"|"bottom"|"top"|"phone"}  the turn card (turn_card_setting.h)
- *                  {"cmd":"phone_card","place":"middle"|"left"|"left_small"}  where CarPlay's own card sits (phone_card_setting.h)
+ *                  {"cmd":"phone_card","place":"top_half"|"top"|"middle"|"left"|"left_small"}  where CarPlay's own card sits (phone_card_setting.h)
  *                  {"cmd":"maneuver","kind":...,"distance":...,"road":...,"exit":...,"if_idle":1}  what the card shows
  *                  (turn_card.h's kinds; "exit": a roundabout's, in degrees; "if_idle": only while
  *                  the navigation does not guide, card_choice.h); kind "none": nothing
@@ -19,7 +19,7 @@
  *                   "cluster":0|1,"hud":0|1,"hud_state":"off"|"disabled"|"idle"|"starting"|"showing"|...,
  *                   "hud_width_pct":...,"hud_max_pct":...,"hud_x":...,"hud_y":...,"hud_room_x":...,"hud_room_y":...,"hud_keep_shown":0|1,
  *                   "turn_card":"off"|"bottom"|"top","carplay_card":0|1,
- *                   "phone_card":"middle"|"left"|"left_small"}
+ *                   "phone_card":"top_half"|"top"|"middle"|"left"|"left_small"}
  *                  phone_card always (not on iDrive 8);
  *                  carplay_card only when the phone's full layout is available; 1 turns the overlay off;
  *                  hud_max_pct, the widest HUD map size, once the cluster renderer has said which HUD it is;
