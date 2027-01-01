@@ -477,10 +477,10 @@ void MapFeed::sync_glass(bool live)
 
 /* The picture on its way to the map's layer, under the plate. */
 /* The map's bottom edge, blurred, for an app's own plate below the map: 72 x 16 RGBA in /dev/shm, renamed into place,
- * at most 8 times a second and only when it changed. */
+ * with each picture of the map (at most 27 a second) when it changed. */
 void MapFeed::strip_file(const std::vector<uint8_t> &atlas, int64_t now_ms)
 {
-    if (strip_bad_ || cfg_.target == "hud" || placed() || layout() || now_ms - strip_ms_ < 125)
+    if (strip_bad_ || cfg_.target == "hud" || placed() || layout() || now_ms - strip_ms_ < 36)
         return;
     strip_ms_ = now_ms;
     if (!glass_strip(atlas, cfg_.video.w, cfg_.video.h, &strip_new_) || strip_new_ == strip_px_)

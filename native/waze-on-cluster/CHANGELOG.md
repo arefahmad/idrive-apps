@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The blurred map edge for an app's own plate (`/dev/shm/waze-map-glass.rgba`) comes with each picture of the map, not 8 times a second: the plate no longer trails the map.
 - `/dev/shm/waze-next-turn.json` has the exit's number (`exit`, "39" or "42A"), where the phone's text for the turn names one, and that text (`text`).
 - The directions survive a restart of this tool in the middle of a route (an update from the store): the phone describes the turns once, as the route starts, so there were none until the next route. The route is kept beside the guidance socket while that CarPlay process lives.
 
