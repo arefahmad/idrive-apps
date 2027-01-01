@@ -296,7 +296,8 @@ private:
     {
         const Maneuver m = choice_.shown();
         const std::string line = std::string("{\"kind\":\"") + maneuver_name(m.kind) + "\",\"exit_deg\":" + std::to_string(m.exit_deg) +
-                                 ",\"distance\":" + json_escape(m.distance) + ",\"road\":" + json_escape(m.road) + "}\n";
+                                 ",\"distance\":" + json_escape(m.distance) + ",\"road\":" + json_escape(m.road) +
+                                 ",\"exit\":" + json_escape(m.exit) + ",\"text\":" + json_escape(m.text) + "}\n";
         if (line == next_turn_)
             return;
         next_turn_ = line;

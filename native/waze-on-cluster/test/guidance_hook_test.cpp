@@ -265,6 +265,17 @@ int main()
     }
 
     {
+        ok("exit numbers", exit_number("Take exit 39 toward Mayfair Rd") == "39" && exit_number("Exit 42A") == "42A" &&
+                               exit_number("Take Exit 310 B onto I-94") == "310B" && exit_number("Take exit 1A-B") == "1A-B" &&
+                               exit_number("Take exit 7 A Street") == "7" && exit_number("take the 2nd exit").empty() &&
+                               exit_number("Exit 2nd Ave").empty() && exit_number("Exiting 5").empty() && exit_number("exit").empty() &&
+                               exit_number("Take the exit onto 45").empty() && exit_number("Brexit 3").empty() && exit_number("exit 39th St").empty());
+        Dgram x = maneuver(9, 22, "Mayfair Rd", "", 2, 0, 0x7FFF, "Take exit 39 toward Mayfair Rd");
+        PhoneGuidance e;
+        e.on_datagram(x.b.data(), x.b.size(), 70);
+        const Dgram xu = update(1, "1", 1, {9});
+        e.on_datagram(xu.b.data(), xu.b.size(), 70);
+        ok("an off-ramp: its road, and its exit's number", e.list(PhoneGuidance::CarPlay)[0].road == "Mayfair Rd" && e.list(PhoneGuidance::CarPlay)[0].exit == "39");
         /* this tool restarted in the middle of a route */
         PhoneGuidance a, b, c2;
         const auto say = [](PhoneGuidance *g, const Dgram &d) { return g->on_datagram(d.b.data(), d.b.size(), 70); };

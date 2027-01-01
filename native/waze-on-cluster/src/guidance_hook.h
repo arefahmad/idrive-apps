@@ -86,6 +86,9 @@ bool decode_hook(const uint8_t *p, size_t n, int *kind, CarPlayUpdate *u, CarPla
 /* CarPlay's manoeuvre as the card draws it, the way carplay converts it for
  * BMW's navigation; Maneuver::Other where the card has no arrow for it. */
 Maneuver carplay_maneuver(const CarPlayManeuver &m);
+/* The exit's number in a manoeuvre's text ("Take exit 42A toward Main St":
+ * "42A"); "" where none follows the word. */
+std::string exit_number(const std::string &text);
 /* A distance as the card shows it: "300 m", "1.5 km"; "" for a blank one. */
 std::string carplay_distance(const std::string &text, uint8_t units);
 

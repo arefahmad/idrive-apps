@@ -131,6 +131,46 @@ std::string carplay_distance(const std::string &text, uint8_t units)
     return units < 5 ? road_text(text) + " " + names[units] : road_text(text);
 }
 
+std::string exit_number(const std::string &t)
+{
+    const auto low = [](char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; };
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    const auto letter = [&](char c) { return low(c) >= 'a' && low(c) <= 'z'; };
+    for (size_t i = 0; i + 4 < t.size(); i++) {
+        if (low(t[i]) != 'e' || low(t[i + 1]) != 'x' || low(t[i + 2]) != 'i' || low(t[i + 3]) != 't' || (i && letter(t[i - 1])))
+            continue;
+        size_t p = i + 4, from;
+        while (p < t.size() && t[p] == ' ')
+            p++;
+        if (p == i + 4)
+            continue;
+        from = p;
+        while (p < t.size() && digit(t[p]))
+            p++;
+        if (p == from || p - from > 4)
+            continue;
+        std::string n = t.substr(from, p - from);
+        /* "42A", "42 A", "42A-B" */
+        const bool apart = p + 1 < t.size() && t[p] == ' ';
+        const size_t q = p + (apart ? 1 : 0);
+        /* (a letter apart from it is a street's own, "7 A Street", before another name) */
+        if (q < t.size() && t[q] >= 'A' && t[q] <= 'Z' && (q + 1 == t.size() || !letter(t[q + 1])) &&
+            !(apart && q + 2 < t.size() && t[q + 2] >= 'A' && t[q + 2] <= 'Z')) {
+            n += t[q];
+            p = q + 1;
+            if (p + 1 < t.size() && (t[p] == '-' || t[p] == '/') && t[p + 1] >= 'A' && t[p + 1] <= 'Z' &&
+                (p + 2 == t.size() || !letter(t[p + 2]))) {
+                n += t.substr(p, 2);
+                p += 2;
+            }
+        }
+        if (p < t.size() && (letter(t[p]) || digit(t[p])))
+            continue;   /* "2nd" */
+        return n;
+    }
+    return std::string();
+}
+
 Maneuver carplay_maneuver(const CarPlayManeuver &c)
 {
     Maneuver m;
@@ -189,6 +229,12 @@ Maneuver carplay_maneuver(const CarPlayManeuver &c)
         m.kind = Maneuver::Other;
     const std::string road = (c.fields & kHasRoad) && !blank(c.road) ? c.road : (c.fields & kHasDescription) ? c.description : "";
     m.road = road_text(road);
+    if (c.fields & kHasDescription) {
+        m.text = road_text(c.description);
+        m.exit = exit_number(c.description);
+    }
+    if (m.exit.empty() && (c.fields & kHasRoad))
+        m.exit = exit_number(c.road);
     if (c.fields & kHasDistanceText)
         m.distance = carplay_distance(c.distance_text, (c.fields & kHasUnits) ? c.units : 0xFF);
     return m;

@@ -68,12 +68,14 @@ struct Maneuver {
     std::string distance;   /* as shown: "200 m" */
     std::string road;       /* the road after the manoeuvre, or its description */
     std::string arrival;    /* the destination time in iDrive's format, "14:01" or "2:01 PM"; "" none */
+    std::string exit;       /* a motorway exit's number, "39" or "42A", where the phone's text has it; for an app's own plate */
+    std::string text;       /* the phone's whole sentence for it; for the same */
     std::string remaining;  /* the time left to it, "12 min", "1 h 05"; only with arrival */
 
     bool operator==(const Maneuver &o) const
     {
         return kind == o.kind && exit_deg == o.exit_deg && distance == o.distance && road == o.road &&
-               arrival == o.arrival && remaining == o.remaining;
+               arrival == o.arrival && remaining == o.remaining && exit == o.exit && text == o.text;
     }
     bool operator!=(const Maneuver &o) const { return !(*this == o); }
 };

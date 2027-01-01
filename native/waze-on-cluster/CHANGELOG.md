@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `/dev/shm/waze-next-turn.json` has the exit's number (`exit`, "39" or "42A"), where the phone's text for the turn names one, and that text (`text`).
 - The directions survive a restart of this tool in the middle of a route (an update from the store): the phone describes the turns once, as the route starts, so there were none until the next route. The route is kept beside the guidance socket while that CarPlay process lives.
 
 ## 0.21.13
