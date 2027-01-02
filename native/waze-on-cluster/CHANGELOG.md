@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Cluster Render 0.11.12: the car's badge shows at the top over the map again while BMW has no turn box there.
+
 ## 0.21.14
 
 - The blurred map edge for an app's own plate (`/dev/shm/waze-map-glass.rgba`) comes with each picture of the map, not 8 times a second: the plate no longer trails the map.
