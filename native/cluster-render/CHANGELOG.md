@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.12
+
 - The car's badge (M emblem) shows at the top over the map again while BMW has no turn box there: `guide_hide_badge = 0`, the default, in this fork's configuration too.
 
 ## 0.11.11
